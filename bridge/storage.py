@@ -386,10 +386,13 @@ class InboxStore:
         with self._connect() as conn:
             if deduplicate and fp:
                 existing = conn.execute(
-                    "SELECT * FROM tasks WHERE fingerprint = ? ORDER BY id DESC LIMIT 1",
+                    "SELECT * FROM tasks WHERE fingerprint = ? AND status IN ('todo', 'done') ORDER BY id DESC LIMIT 1",
                     (fp,),
                 ).fetchone()
                 if existing is not None:
+                    # Never reopen or mutate a task the user has already ticked done
+                    if str(existing["status"]) == "done":
+                        return self._row_to_task(existing), False
                     # Merge fresh detail/deadline if existing lacked it
                     if detail and not existing["detail"]:
                         conn.execute("UPDATE tasks SET detail = ? WHERE id = ?", (detail[:400], existing["id"]))
@@ -418,12 +421,23 @@ class InboxStore:
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (cur.lastrowid,)).fetchone()
             return self._row_to_task(row), True
 
-    def list_tasks(self, include_done: bool = True) -> list[TaskItem]:
+    def list_tasks(self, include_done: bool = True, include_archived: bool = False) -> list[TaskItem]:
         with self._connect() as conn:
-            if include_done:
+            if include_done and include_archived:
                 rows = conn.execute(
                     """
                     SELECT * FROM tasks
+                    ORDER BY
+                        CASE status WHEN 'todo' THEN 0 WHEN 'done' THEN 1 ELSE 2 END ASC,
+                        CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END ASC,
+                        id DESC
+                    """
+                ).fetchall()
+            elif include_done:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM tasks
+                    WHERE status IN ('todo', 'done')
                     ORDER BY
                         CASE status WHEN 'todo' THEN 0 ELSE 1 END ASC,
                         CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END ASC,
@@ -449,6 +463,13 @@ class InboxStore:
             conn.execute(
                 "UPDATE tasks SET status = ?, completed_at = ? WHERE id = ?",
                 (status, now, task_id),
+            )
+
+    def update_task_deadline(self, task_id: int, deadline: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE tasks SET deadline = ? WHERE id = ?",
+                (deadline.strip(), task_id),
             )
 
     def delete_task(self, task_id: int) -> None:

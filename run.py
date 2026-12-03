@@ -38,9 +38,15 @@ def main(argv: list[str] | None = None) -> int:
         help="来源标识 (windows_share_target / sendto / cli / drop)",
     )
     parser.add_argument(
+        "--mode",
+        choices=["both", "widget", "window", "desktop", "pill"],
+        default="both",
+        help="桌面启动形态: both(桌面软件+小浮窗) / widget(仅置顶小浮窗) / desktop|window(仅桌面软件) / pill(边缘悬浮球)",
+    )
+    parser.add_argument(
         "--minimized",
         action="store_true",
-        help="静默启动到系统托盘（保留悬浮球与全局快捷键）",
+        help="静默启动到边缘悬浮球模式",
     )
     parser.add_argument(
         "--detect",
@@ -113,9 +119,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  [{state}] {t.id:<16} | {t.mode:<11} | {t.name} -> {detail}")
         return 0
 
-    print("桌面端 GUI (WeChat Agent Bridge) 已移除；请使用浏览器访问 Web 界面: http://127.0.0.1:5200")
-    print("可用 CLI 参数: --detect / --setup-mcp all / --remove-mcp all")
-    return 0
+    from bridge.desktop_todo_app import main as launch_desktop
+
+    mode = "pill" if args.minimized else args.mode
+    return launch_desktop(["--mode", mode])
 
 
 if __name__ == "__main__":

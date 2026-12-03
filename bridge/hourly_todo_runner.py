@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 import time
 from dataclasses import asdict
@@ -57,6 +58,7 @@ def pull_new_messages_for_review(
     max_sessions: int = 20,
     max_msgs_per_session: int = 25,
     do_refresh: bool = True,
+    lookback_hours: int = 0,
     watermarks_path: Path = AGENT_WATERMARKS_PATH,
     pending_path: Path = PENDING_WATERMARKS_PATH,
     store: InboxStore | None = None,
@@ -107,6 +109,12 @@ def pull_new_messages_for_review(
         last_ts = int(wm.get("last_ts") or 0)
         last_seq = int(wm.get("last_seq") or 0)
 
+        if lookback_hours > 0:
+            floor_ts = now_ts - lookback_hours * 3600
+            if last_ts == 0 or last_ts > floor_ts:
+                last_ts = floor_ts
+                last_seq = 0
+
         sess_last_ts = _parse_iso_to_unix(str(sess.get("lastTime") or ""))
         if last_ts > 0 and sess_last_ts > 0 and sess_last_ts <= last_ts:
             continue
@@ -140,9 +148,10 @@ def pull_new_messages_for_review(
             if not snippet or snippet in ("[表情]", "[图片]", "[视频]", "[动画表情]"):
                 continue
 
-            sender = "我" if m.get("isSelf") else str(m.get("sender") or session_display_name(sess))
+            is_self = bool(m.get("isSelf"))
+            sender = "我" if is_self else str(m.get("sender") or session_display_name(sess))
             t_str = str(m.get("time") or "").replace("T", " ")[5:16]
-            fresh.append({"t": t_str, "sender": sender[:24], "text": snippet})
+            fresh.append({"t": t_str, "sender": sender[:24], "is_self": is_self, "text": snippet})
 
         if max_ts > last_ts or max_seq > last_seq:
             next_wm[talker] = {"last_ts": max(max_ts, sess_last_ts), "last_seq": max_seq}
@@ -165,9 +174,12 @@ def pull_new_messages_for_review(
         {
             "id": t.id,
             "title": t.title,
+            "detail": t.detail[:160],
+            "owner": t.owner,
             "status": t.status,
             "priority": t.priority,
             "deadline": t.deadline,
+            "source_bundle_id": t.source_bundle_id,
             "source_title": t.source_title,
         }
         for t in st.list_tasks(include_done=True)[:80]
@@ -226,15 +238,60 @@ def commit_reviewed_todos(
         else:
             skipped_dups += 1
 
+    raw_completed = payload.get("completed_tasks") or []
+    completed: list[dict[str, Any]] = []
+    if raw_completed:
+        now_full = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_tag = datetime.now().strftime("%m-%d %H:%M")
+        conn = sqlite3.connect(str(st.db_path), timeout=10.0)
+        try:
+            for citem in raw_completed:
+                if isinstance(citem, int):
+                    tid, reason = citem, "聊天记录确认已完成"
+                elif isinstance(citem, dict):
+                    try:
+                        tid = int(citem.get("id") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    reason = " ".join(str(citem.get("reason") or "聊天记录确认已完成").split()).strip()[:120]
+                else:
+                    continue
+                if tid <= 0:
+                    continue
+                row = conn.execute(
+                    "SELECT id, title, detail, status FROM tasks WHERE id = ?",
+                    (tid,),
+                ).fetchone()
+                if not row or str(row[3]) == "done":
+                    continue
+                cur_detail = str(row[2] or "")
+                tag = f"[自动画勾 {now_tag}] {reason}"
+                new_detail = (
+                    cur_detail
+                    if "[自动画勾" in cur_detail
+                    else (f"{cur_detail}｜{tag}" if cur_detail else tag)[:360]
+                )
+                conn.execute(
+                    "UPDATE tasks SET status = 'done', completed_at = ?, detail = ? WHERE id = ?",
+                    (now_full, new_detail, tid),
+                )
+                completed.append({"id": tid, "title": str(row[1]), "reason": reason})
+            conn.commit()
+        finally:
+            conn.close()
+
     sessions_scanned = int(payload.get("sessions_scanned") or 0)
     summary = str(payload.get("summary") or "").strip()
     if not summary:
-        summary = (
-            f"检查 {sessions_scanned} 个活跃会话，新增 {len(added)} 项待办。"
-            if added
-            else f"检查 {sessions_scanned} 个活跃会话，暂无需要新增的待办。"
-        )
-    status = "success" if added or sessions_scanned > 0 else "noop"
+        parts = [f"检查 {sessions_scanned} 个活跃会话"]
+        if added:
+            parts.append(f"新增 {len(added)} 项待办")
+        if completed:
+            parts.append(f"自动画勾 {len(completed)} 项已完成待办")
+        if not added and not completed:
+            parts.append("暂无变动")
+        summary = "，".join(parts) + "。"
+    status = "success" if added or completed or sessions_scanned > 0 else "noop"
     log = st.record_sync_log(
         trigger_type=trigger_type,
         agent_name=agent_name,
@@ -257,8 +314,10 @@ def commit_reviewed_todos(
     return {
         "ok": True,
         "added_count": len(added),
+        "completed_count": len(completed),
         "skipped_duplicates": skipped_dups,
         "added_tasks": added,
+        "completed_tasks": completed,
         "todo_total": sum(1 for t in all_tasks if t.status == "todo"),
         "done_total": sum(1 for t in all_tasks if t.status == "done"),
         "log": asdict(log),

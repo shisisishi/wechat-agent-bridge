@@ -404,6 +404,52 @@ class WeChatCLIService:
         _write_env_file(env_path, current)
         return env_path
 
+    def _cleanup_hung_port_listener(self) -> list[int]:
+        """Terminate any hung `wechat-cli ... web` node process still holding `self.port`."""
+        if os.name != "nt":
+            return []
+        killed: list[int] = []
+        try:
+            ns = subprocess.check_output(
+                ["netstat", "-ano"],
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                timeout=4,
+            )
+            port_pids: set[int] = set()
+            needle = f":{self.port}"
+            for line in ns.splitlines():
+                parts = line.split()
+                if len(parts) >= 5 and parts[0].upper() == "TCP" and parts[3].upper() == "LISTENING":
+                    if parts[1].endswith(needle) and parts[4].isdigit():
+                        port_pids.add(int(parts[4]))
+            if not port_pids:
+                return []
+            pid_filter = " OR ".join(f"ProcessId={pid}" for pid in sorted(port_pids))
+            ps = (
+                f"Get-CimInstance Win32_Process -Filter \"{pid_filter}\" | "
+                "Where-Object { $_.Name -match '^node\\.exe$' -and $_.CommandLine -match 'wechat-cli.*\\bweb\\b' } | "
+                "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Write-Output $_.ProcessId }"
+            )
+            out = subprocess.check_output(
+                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                timeout=6,
+            )
+            for ln in out.splitlines():
+                if ln.strip().isdigit():
+                    killed.append(int(ln.strip()))
+            if killed:
+                time.sleep(0.45)
+        except Exception:
+            return killed
+        return killed
+
     def start(self, wait_ready_sec: float = 7.0) -> tuple[bool, str]:
         if not self.is_built():
             return False, f"未找到编译产物：{self.dist_entry}（请先在 third_party/wechat-cli 运行 npm install && npm run build）"
@@ -415,6 +461,9 @@ class WeChatCLIService:
         node_exe = find_node_executable()
         if not node_exe:
             return False, "未找到 Node.js，请确认已安装 Node.js >= 18。"
+
+        # Clear any deadlocked/hung wechat-cli web process holding this port before relaunching
+        self._cleanup_hung_port_listener()
 
         self.ensure_env_file()
         ensure_data_dirs()
