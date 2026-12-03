@@ -2,11 +2,9 @@
 
 > **微信群再多，也不怕漏事** — 100% 本地开源的 Windows 微信实时待办工作台与 AI 桥接工具。集 **PC 微信 4.x 本地只读解码（不登微信账号 · 免导历史 · 聊天不出电脑）**、**原生 PySide6 极简桌面端 + 置顶悬浮窗 + 边缘悬浮球**、**4 套精致皮肤**、**本地模型（Ollama / LM Studio）与 DeepSeek / OpenAI 兼容 API 自由切换**、**14 个原生 MCP 工具** 以及 **物理隔离手机端 HTTPS 双向同步** 于一体。
 
-[🎬 **在线观看 60fps WebGL 宣传动画**](https://shisisishi.github.io/wechat-agent-bridge/) · [English README](README.en.md) · [MIT License](LICENSE)
+[🎬 **在线高清播放 v2.0 宣传视频（40s · 1080p60）**](https://shisisishi.github.io/wechat-agent-bridge/) · [English README](README.en.md) · [MIT License](LICENSE)
 
-<p align="center">
-  <img src="docs/assets/v2_desktop_preview.png" alt="WeChat Agent Bridge v2.0 极简待办桌面端与置顶悬浮窗" width="100%" />
-</p>
+https://github.com/user-attachments/assets/43dee6b7-0cfc-4b80-b699-b4435e4bf807
 
 ---
 
@@ -117,7 +115,7 @@ python run.py --setup-mcp all
 | `启动_微信统计Web面板.bat` | 启动 `http://127.0.0.1:5200` 本地微信聊天统计与导出面板 |
 | `配置_Agent_MCP直连.bat` | 一键配置 Claude Code / Codex / Antigravity MCP 工具直连 |
 | `启动_手机在线同步.bat` | 启动隔离端口 `5201` + Cloudflare HTTPS 自动自愈隧道，手机端双向同步待办 |
-| `启动_宣传动画预览.bat` | 本地 `http://127.0.0.1:8765/` 播放 6 幕 60fps WebGL 交互式宣传动画 |
+| `启动_宣传动画预览.bat` | 本地 `http://127.0.0.1:8765/` 高清播放 v2.0 最新 40s 1080p60 宣传视频 |
 
 ### 4. 运行单元测试
 

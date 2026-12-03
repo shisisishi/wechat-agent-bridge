@@ -2,11 +2,9 @@
 
 > **Never miss an important task buried in WeChat groups** — a 100% open-source, local-first Windows desktop to-do studio and AI bridge for PC WeChat 4.x. Features **zero-login read-only local decoding (no manual export, chats stay on your PC)**, a **native PySide6 Pure-Todo Desktop Studio + always-on-top Floating Widget + Edge Pill**, **4 curated skins**, **seamless switching between local LLMs (Ollama / LM Studio) and DeepSeek / OpenAI-compatible APIs**, **14 native MCP tools**, and **air-gapped HTTPS mobile sync**.
 
-[🎬 **Watch the Live 60fps WebGL Promo Film**](https://shisisishi.github.io/wechat-agent-bridge/) · [中文文档](README.md) · [MIT License](LICENSE)
+[🎬 **Watch the Official v2.0 Promo Video (40s · 1080p60)**](https://shisisishi.github.io/wechat-agent-bridge/) · [中文文档](README.md) · [MIT License](LICENSE)
 
-<p align="center">
-  <img src="docs/assets/v2_desktop_preview.png" alt="WeChat Agent Bridge v2.0 Pure-Todo Desktop Studio and Floating Widget" width="100%" />
-</p>
+https://github.com/user-attachments/assets/43dee6b7-0cfc-4b80-b699-b4435e4bf807
 
 ---
 
@@ -110,7 +108,7 @@ python -m unittest discover -s tests -v
 | `启动_微信统计Web面板.bat` | Open the local Liquid Glass Web Analytics Dashboard (`http://127.0.0.1:5200`) |
 | `配置_Agent_MCP直连.bat` | Register 14 WeChat MCP tools for Claude Code / Codex / Antigravity |
 | `启动_手机在线同步.bat` | Start the isolated `5201` mobile todo server + auto-healing Cloudflare HTTPS tunnel |
-| `启动_宣传动画预览.bat` | Preview the 6-Act 60fps WebGL promo film locally (`http://127.0.0.1:8765/`) |
+| `启动_宣传动画预览.bat` | Play the official v2.0 40s 1080p60 promo video locally (`http://127.0.0.1:8765/`) |
 
 ---
 
