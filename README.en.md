@@ -37,8 +37,7 @@ Scan to join for setup tips, bug reports, custom DIY skins, and feature ideas!
 
 </div>
 
-<!-- V3_INLINE_VIDEO_URL -->
-[![🎬 Watch v3.0 WeChat + QQ Hybrid 40s Promo Video (1080p60)](docs/assets/promo_v3_cover_16x9.png)](https://shisisishi.github.io/wechat-agent-bridge/)
+https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
 
 ---
 

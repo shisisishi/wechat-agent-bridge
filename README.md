@@ -37,8 +37,7 @@
 
 </div>
 
-<!-- V3_INLINE_VIDEO_URL -->
-[![🎬 点击观看 v3.0 微信 + QQ 双源合体 40s 高清宣传视频](docs/assets/promo_v3_cover_16x9.png)](https://shisisishi.github.io/wechat-agent-bridge/)
+https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
 
 ---
 
