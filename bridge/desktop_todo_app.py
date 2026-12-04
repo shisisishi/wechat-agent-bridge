@@ -31,12 +31,14 @@ from PySide6.QtCore import (
     Qt,
     QThread,
     QTimer,
+    QUrl,
     QVariantAnimation,
     Signal,
 )
 from PySide6.QtGui import (
     QAction,
     QColor,
+    QDesktopServices,
     QFont,
     QIcon,
     QLinearGradient,
@@ -49,6 +51,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
@@ -66,6 +69,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import __version__ as APP_VERSION
 from .auto_todo_worker import (
     WORKER_CONFIG_PATH,
     is_local_patrol_disabled,
@@ -73,6 +77,13 @@ from .auto_todo_worker import (
     run_single_cycle,
 )
 from .config import DATA_DIR, ensure_data_dirs
+from .hybrid_worker import (
+    HYBRID_CONFIG_PATH,
+    load_or_create_hybrid_config,
+    run_hybrid_cycle,
+    save_hybrid_config,
+    test_qq_source,
+)
 from .lead_time import evaluate_task_lead_time, sort_tasks_with_lead_time
 from .llm_client import (
     LLM_PROVIDER_PRESETS,
@@ -80,7 +91,13 @@ from .llm_client import (
     resolve_llm_settings,
     test_llm_connection,
 )
-from .storage import InboxStore, TaskItem
+from .storage import InboxStore, TaskItem, normalize_source_platform
+from .updater import (
+    REPO_WEB_URL,
+    apply_update,
+    check_for_updates,
+    detect_install_mode,
+)
 
 AI_BACKEND_OPTIONS: tuple[tuple[str, str], ...] = (
     ("ollama", "本地部署 · Ollama（离线免费）"),
@@ -98,6 +115,20 @@ THEME_OPTIONS: tuple[tuple[str, str], ...] = (
     ("porcelain", "瓷白晨雾"),
     ("aurora", "极光赛博"),
     ("warm_paper", "暖纸自习"),
+    ("qq_midnight", "企鹅星蓝"),
+)
+
+QQ_SOURCE_MODE_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("auto", "auto · 自动（优先本地只读库，回退 OneBot）"),
+    ("local_db", "local_db · 本地只读解码 nt_msg.db"),
+    ("onebot", "onebot · 本机 OneBot / NapCat 只读接口"),
+)
+
+PLATFORM_FILTER_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("all", "全部"),
+    ("wechat", "微信"),
+    ("qq", "QQ"),
+    ("manual", "手动"),
 )
 
 _THEME_PALETTES: dict[str, dict[str, str]] = {
@@ -237,6 +268,40 @@ _THEME_PALETTES: dict[str, dict[str, str]] = {
         "icon_bg": "rgba(231, 223, 210, 195)",
         "icon_hover": "rgba(214, 203, 184, 235)",
     },
+    "qq_midnight": {
+        "text": "#f1f5f9",
+        "title": "#f8fafc",
+        "muted": "#94a3b8",
+        "done": "#64748b",
+        "bg": "#070d18",
+        "sidebar": "#0b1426",
+        "border": "#1d2d4a",
+        "shell_bg": "rgba(11, 20, 38, 244)",
+        "shell_border": "rgba(56, 189, 248, 76)",
+        "header_bg": "rgba(18, 183, 245, 32)",
+        "banner_bg": "rgba(15, 26, 45, 212)",
+        "foot_bg": "rgba(7, 13, 24, 185)",
+        "card_bg": "rgba(16, 28, 50, 224)",
+        "card_hover": "rgba(22, 39, 68, 242)",
+        "card_border": "rgba(56, 189, 248, 48)",
+        "card_adv_bg": "rgba(42, 31, 56, 232)",
+        "card_exp_bg": "rgba(38, 20, 38, 196)",
+        "card_done_bg": "rgba(12, 20, 35, 165)",
+        "panel_bg": "#0f1a2d",
+        "input_bg": "#111f36",
+        "input_border": "#263a5c",
+        "btn_bg": "#152540",
+        "btn_hover": "#1d3254",
+        "btn_text": "#e2e8f0",
+        "accent": "#0ea5e9",
+        "accent_hover": "#38bdf8",
+        "accent_soft": "rgba(18, 183, 245, 42)",
+        "accent_border": "rgba(56, 189, 248, 132)",
+        "accent_text": "#38bdf8",
+        "nav_hover": "#14223a",
+        "icon_bg": "rgba(30, 48, 77, 165)",
+        "icon_hover": "rgba(46, 72, 112, 220)",
+    },
 }
 
 
@@ -271,7 +336,7 @@ def build_theme_qss(theme_id: str = "obsidian") -> str:
     p = _get_theme_palette(theme_id)
     return f"""
 QWidget {{
-    font-family: "Segoe UI Variable", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    font-family: "Microsoft YaHei UI", "Segoe UI Variable", "Microsoft YaHei", "PingFang SC", sans-serif;
     color: {p['text']};
 }}
 QMainWindow, #MainRoot {{ background-color: {p['bg']}; }}
@@ -306,7 +371,7 @@ QMainWindow, #MainRoot {{ background-color: {p['bg']}; }}
 #KpiCard:hover, #PanelCard:hover {{ border: 1px solid {p['accent_border']}; }}
 QLineEdit, QComboBox, QSpinBox {{
     background-color: {p['input_bg']}; border: 1px solid {p['input_border']};
-    border-radius: 9px; padding: 7px 11px; color: {p['text']}; font-size: 12.5px;
+    border-radius: 9px; padding: 6px 11px; min-height: 22px; color: {p['text']}; font-size: 12.5px;
     selection-background-color: {p['accent']};
 }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{ border: 1px solid {p['accent']}; }}
@@ -326,7 +391,24 @@ QPushButton[primary="true"]:disabled {{ background-color: {p['border']}; color: 
 QPushButton[chip="true"] {{
     border-radius: 13px; padding: 4px 11px; font-size: 11.5px; background-color: {p['input_bg']}; color: {p['muted']};
 }}
+QPushButton[chip="true"]:hover {{ color: {p['title']}; border-color: {p['accent_border']}; }}
 QPushButton[chip="true"][active="true"] {{ background-color: {p['accent']}; border-color: {p['accent']}; color: #ffffff; }}
+QPushButton[platChip="true"] {{
+    border-radius: 12px; padding: 3px 10px; font-size: 11.5px; font-weight: 700;
+    background-color: {p['input_bg']}; border: 1px solid {p['input_border']}; color: {p['muted']};
+}}
+QPushButton[platChip="true"]:hover {{ color: {p['title']}; border-color: {p['accent_border']}; }}
+QPushButton[platChip="true"][active="true"] {{ background-color: {p['accent']}; border-color: {p['accent']}; color: #ffffff; }}
+QPushButton[platChip="true"][platform="wechat"][active="true"] {{ background-color: #059669; border-color: #10b981; color: #ffffff; }}
+QPushButton[platChip="true"][platform="qq"][active="true"] {{ background-color: #0284c7; border-color: #12b7f5; color: #ffffff; }}
+QPushButton[platChip="true"][platform="manual"][active="true"] {{ background-color: #475569; border-color: #64748b; color: #ffffff; }}
+#UpdateBanner {{
+    background-color: {p['accent_soft']};
+    border-bottom: 1px solid {p['accent_border']};
+}}
+#UpdateBannerText {{
+    color: {p['title']}; font-size: 12.5px; font-weight: 700; background: transparent;
+}}
 QPushButton[nav="true"] {{
     text-align: left; padding: 10px 14px; border-radius: 10px;
     border: 1px solid transparent; background-color: transparent; color: {p['muted']}; font-size: 13px;
@@ -432,6 +514,7 @@ class ProgressRingWidget(QWidget):
         super().__init__(parent)
         self._diameter = diameter
         self._pct: float = 0.0
+        self._has_initial_value: bool = False
         self._theme_id = str(theme_id or "obsidian").strip().lower()
         self.setFixedSize(diameter, diameter)
         self._anim = QVariantAnimation(self)
@@ -458,9 +541,12 @@ class ProgressRingWidget(QWidget):
             self.setFixedSize(d, d)
             self.update()
 
-    def set_percent(self, pct: float) -> None:
+    def set_percent(self, pct: float, *, animate: bool | None = None) -> None:
         clamped = max(0.0, min(100.0, float(pct)))
-        if abs(clamped - self._pct) < 0.2:
+        should_animate = animate if animate is not None else (self._has_initial_value and self.isVisible())
+        self._has_initial_value = True
+        if (not should_animate) or abs(clamped - self._pct) < 0.2:
+            self._anim.stop()
             self._pct = clamped
             self.update()
             return
@@ -502,24 +588,114 @@ class ProgressRingWidget(QWidget):
         p.end()
 
 
+def _normalize_app_mode(app_mode: str | None = None) -> str:
+    raw = str(app_mode or os.environ.get("WECHAT_BRIDGE_APP_MODE") or "hybrid").strip().lower()
+    return "wechat" if raw == "wechat" else "hybrid"
+
+
+def _is_update_check_suppressed() -> bool:
+    if os.environ.get("WECHAT_BRIDGE_NO_UPDATE_CHECK", "").strip() == "1":
+        return True
+    if os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen":
+        return True
+    return False
+
+
 class PatrolWorkerThread(QThread):
     finished_result = Signal(dict)
 
-    def __init__(self, force_refresh: bool = False, lookback_hours: int = 0, parent: QWidget | None = None):
+    def __init__(
+        self,
+        force_refresh: bool = False,
+        lookback_hours: int = 0,
+        parent: QWidget | None = None,
+        *,
+        app_mode: str = "hybrid",
+        store: InboxStore | None = None,
+        worker_config_path: Path | None = None,
+        hybrid_config_path: Path | None = None,
+    ):
         super().__init__(parent)
         self._force_refresh = force_refresh
         self._lookback_hours = lookback_hours
+        self._app_mode = _normalize_app_mode(app_mode)
+        self._store = store
+        self._worker_config_path = worker_config_path
+        self._hybrid_config_path = hybrid_config_path
 
     def run(self) -> None:
         try:
-            cfg = load_or_create_worker_config()
-            res = run_single_cycle(
-                cfg,
-                force_refresh=self._force_refresh,
-                lookback_hours=self._lookback_hours,
-            )
+            cfg = load_or_create_worker_config(config_path=self._worker_config_path)
+            if self._app_mode == "hybrid":
+                hcfg = load_or_create_hybrid_config(config_path=self._hybrid_config_path)
+                res = run_hybrid_cycle(
+                    store=self._store,
+                    sources=("wechat", "qq"),
+                    force=self._force_refresh,
+                    worker_cfg=cfg,
+                    hybrid_cfg=hcfg,
+                    lookback_hours=self._lookback_hours,
+                )
+            else:
+                res = run_single_cycle(
+                    cfg,
+                    store=self._store,
+                    force_refresh=self._force_refresh,
+                    lookback_hours=self._lookback_hours,
+                )
         except Exception as exc:
             res = {"ok": False, "error": str(exc)}
+        self.finished_result.emit(res)
+
+
+class QQSourceTestWorkerThread(QThread):
+    finished_result = Signal(dict)
+
+    def __init__(self, hybrid_cfg: dict[str, Any], parent: QWidget | None = None):
+        super().__init__(parent)
+        self._hybrid_cfg = dict(hybrid_cfg)
+
+    def run(self) -> None:
+        try:
+            res = test_qq_source(self._hybrid_cfg)
+        except Exception as exc:
+            res = {"ok": False, "source_mode": self._hybrid_cfg.get("qq_source_mode", "auto"), "message": str(exc)}
+        self.finished_result.emit(res)
+
+
+class UpdateCheckWorkerThread(QThread):
+    finished_result = Signal(dict)
+
+    def __init__(self, project_root: Path = PROJECT_ROOT, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._project_root = Path(project_root)
+
+    def run(self) -> None:
+        try:
+            res = check_for_updates(project_root=self._project_root)
+        except Exception as exc:
+            res = {"ok": False, "has_update": False, "current_version": APP_VERSION, "error": str(exc)}
+        self.finished_result.emit(res)
+
+
+class UpdateApplyWorkerThread(QThread):
+    finished_result = Signal(dict)
+
+    def __init__(
+        self,
+        project_root: Path = PROJECT_ROOT,
+        update_info: dict[str, Any] | None = None,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self._project_root = Path(project_root)
+        self._update_info = dict(update_info) if isinstance(update_info, dict) else None
+
+    def run(self) -> None:
+        try:
+            res = apply_update(self._project_root, update_info=self._update_info)
+        except Exception as exc:
+            res = {"ok": False, "message": str(exc)}
         self.finished_result.emit(res)
 
 
@@ -584,6 +760,7 @@ class TaskCardWidget(QFrame):
         else:
             self.setObjectName("TaskCard")
         self.setMinimumWidth(0)
+        self.setMinimumHeight(max(80, round(82 * s)))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
 
         root = QHBoxLayout(self)
@@ -613,7 +790,8 @@ class TaskCardWidget(QFrame):
         title_lbl = QLabel(task.title)
         title_lbl.setWordWrap(True)
         title_lbl.setMinimumWidth(0)
-        title_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        title_lbl.setMinimumHeight(max(20, round(22 * s)))
+        title_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         t_font = QFont(self.font())
         t_font.setBold(True)
         t_font.setPointSize(max(8, round((10.0 if not compact else 9.5) * s)))
@@ -626,33 +804,45 @@ class TaskCardWidget(QFrame):
             detail_lbl = QLabel(task.detail)
             detail_lbl.setWordWrap(True)
             detail_lbl.setMinimumWidth(0)
-            detail_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            detail_lbl.setMinimumHeight(max(18, round(20 * s)))
+            detail_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
             detail_lbl.setObjectName("TaskDetail")
             detail_lbl.setStyleSheet(f"font-size: {max(10, round(11.5 * s))}px;")
             body.addWidget(detail_lbl)
 
-        time_prefix = "⏰ "
-        rose_fg, rose_bg = ("#be123c", "rgba(225,29,72,26)") if is_light else ("#fb7185", "rgba(244,63,94,44)")
-        amber_fg, amber_bg = ("#b45309", "rgba(217,119,6,30)") if is_light else ("#fcd34d", "rgba(245,158,11,48)")
-        amber_soft_fg, amber_soft_bg = ("#92400e", "rgba(217,119,6,26)") if is_light else ("#fbbf24", "rgba(245,158,11,38)")
-        today_fg, today_bg = ("#047857", "rgba(5,150,105,28)") if is_light else ("#34d399", "rgba(16,185,129,48)")
-        src_fg, src_bg = ("#0369a1", "rgba(2,132,199,24)") if is_light else ("#38bdf8", "rgba(14,165,233,36)")
+        time_prefix = "截止 "
+        rose_fg, rose_bg = ("#be123c", "rgba(225,29,72,24)") if is_light else ("#fb7185", "rgba(244,63,94,44)")
+        amber_fg, amber_bg = ("#b45309", "rgba(217,119,6,28)") if is_light else ("#fcd34d", "rgba(245,158,11,48)")
+        amber_soft_fg, amber_soft_bg = ("#92400e", "rgba(217,119,6,24)") if is_light else ("#fbbf24", "rgba(245,158,11,38)")
+        today_fg, today_bg = ("#047857", "rgba(5,150,105,26)") if is_light else ("#34d399", "rgba(16,185,129,48)")
+
+        platform = normalize_source_platform(
+            getattr(task, "source_platform", None),
+            source_bundle_id=task.source_bundle_id,
+            source_title=task.source_title,
+        )
+        self.source_platform = platform
+        src_badge_text, src_fg, src_bg, src_bd = self._format_source_badge(
+            platform, task.source_title, is_light=is_light, max_len=max(10, int((15 if compact else 20) / max(1.0, s)))
+        )
+
         if is_exp:
             orig_dl = lt.get("deadline_display") or task.deadline
-            time_label = f"⛔ 已截止 · {orig_dl}" if (not compact and orig_dl) else "⛔ 已截止"
+            time_label = f"已截止 · {orig_dl}" if (not compact and orig_dl) else "已截止"
             time_prefix = ""
             due_fg, due_bg = rose_fg, rose_bg
         elif is_adv:
             orig_dl = lt.get("deadline_display") or task.deadline
             d_left = lt.get("days_left")
             if d_left == 0:
-                time_label = lt.get("advance_badge") or "🚨 今天截止"
+                raw_badge = str(lt.get("advance_badge") or "今天截止").replace("🚨", "").replace("⏰", "").strip()
+                time_label = raw_badge or "今天截止"
                 due_fg, due_bg = rose_fg, rose_bg
             elif compact:
-                time_label = f"⏰ 预警·剩{d_left}天"
+                time_label = f"预警·剩{d_left}天"
                 due_fg, due_bg = amber_fg, amber_bg
             else:
-                time_label = f"⏰ 提前预警 · 剩 {d_left} 天（原截止 {orig_dl}）"
+                time_label = f"提前预警 · 剩 {d_left} 天（原截止 {orig_dl}）"
                 due_fg, due_bg = amber_fg, amber_bg
             time_prefix = ""
         else:
@@ -662,13 +852,21 @@ class TaskCardWidget(QFrame):
             else:
                 due_fg, due_bg = amber_soft_fg, amber_soft_bg
 
+        self._source_badge_lbl = self._make_pill(
+            src_badge_text,
+            src_fg,
+            src_bg,
+            tooltip=task.source_title or src_badge_text,
+            scale=s,
+            border=src_bd,
+        )
+
         if compact:
             meta_row = QHBoxLayout()
             meta_row.setContentsMargins(0, 2, 0, 0)
             meta_row.setSpacing(5)
             has_meta = False
-            due_limit = max(8, int(12 / max(1.0, s)))
-            src_limit = max(10, int(15 / max(1.0, s)))
+            due_limit = max(8, int(13 / max(1.0, s)))
             if task.priority == "high":
                 meta_row.addWidget(self._make_pill("高优", rose_fg, rose_bg, scale=s))
                 has_meta = True
@@ -684,39 +882,26 @@ class TaskCardWidget(QFrame):
                     )
                 )
                 has_meta = True
-            if task.source_title:
-                src_txt = self._clip(task.source_title, src_limit)
-                src_pill = self._make_pill(
-                    f"💬 {src_txt}",
-                    src_fg,
-                    src_bg,
-                    tooltip=task.source_title,
-                    scale=s,
-                )
-                if has_meta:
-                    meta_row.addStretch(1)
-                    body.addLayout(meta_row)
-                    src_row = QHBoxLayout()
-                    src_row.setContentsMargins(0, 1, 0, 0)
-                    src_row.setSpacing(5)
-                    src_row.addWidget(src_pill)
-                    src_row.addStretch(1)
-                    body.addLayout(src_row)
-                else:
-                    meta_row.addWidget(src_pill)
-                    meta_row.addStretch(1)
-                    body.addLayout(meta_row)
-            elif has_meta:
+            if has_meta:
+                meta_row.addStretch(1)
+                body.addLayout(meta_row)
+                src_row = QHBoxLayout()
+                src_row.setContentsMargins(0, 1, 0, 0)
+                src_row.setSpacing(5)
+                src_row.addWidget(self._source_badge_lbl)
+                src_row.addStretch(1)
+                body.addLayout(src_row)
+            else:
+                meta_row.addWidget(self._source_badge_lbl)
                 meta_row.addStretch(1)
                 body.addLayout(meta_row)
         else:
             tags_row = QHBoxLayout()
             tags_row.setContentsMargins(0, 2, 0, 0)
-            tags_row.setSpacing(5)
-            has_tag = False
+            tags_row.setSpacing(6)
+            tags_row.addWidget(self._source_badge_lbl)
             if task.priority == "high":
                 tags_row.addWidget(self._make_pill("高优", rose_fg, rose_bg, scale=s))
-                has_tag = True
             if time_label:
                 due_txt = self._clip(time_label, max(14, int(26 / max(1.0, s))))
                 tags_row.addWidget(
@@ -728,22 +913,8 @@ class TaskCardWidget(QFrame):
                         scale=s,
                     )
                 )
-                has_tag = True
-            if task.source_title:
-                src_txt = self._clip(task.source_title, max(12, int(20 / max(1.0, s))))
-                tags_row.addWidget(
-                    self._make_pill(
-                        f"💬 {src_txt}",
-                        src_fg,
-                        src_bg,
-                        tooltip=task.source_title,
-                        scale=s,
-                    )
-                )
-                has_tag = True
-            if has_tag:
-                tags_row.addStretch(1)
-                body.addLayout(tags_row)
+            tags_row.addStretch(1)
+            body.addLayout(tags_row)
 
         root.addLayout(body, 1)
 
@@ -756,39 +927,95 @@ class TaskCardWidget(QFrame):
         del_btn.clicked.connect(lambda: self.deleted.emit(task.id))
         root.addWidget(del_btn, 0, Qt.AlignmentFlag.AlignTop)
 
+    @classmethod
+    def _format_source_badge(
+        cls,
+        platform: str,
+        source_title: str,
+        *,
+        is_light: bool,
+        max_len: int = 18,
+    ) -> tuple[str, str, str, str]:
+        raw = str(source_title or "").strip()
+        if platform == "qq":
+            clean = raw
+            for prefix in ("QQ · ", "QQ·", "qq · ", "qq·", "QQ:", "QQ "):
+                if clean.startswith(prefix):
+                    clean = clean[len(prefix) :].strip()
+                    break
+            label = f"QQ · {cls._clip(clean, max_len)}" if clean else "QQ"
+            fg, bg, bd = (
+                ("#1d4ed8", "rgba(37, 99, 235, 22)", "rgba(37, 99, 235, 85)")
+                if is_light
+                else ("#38bdf8", "rgba(18, 183, 245, 36)", "rgba(18, 183, 245, 95)")
+            )
+            return label, fg, bg, bd
+        if platform == "manual":
+            fg, bg, bd = (
+                ("#475569", "rgba(100, 116, 139, 22)", "rgba(100, 116, 139, 75)")
+                if is_light
+                else ("#cbd5e1", "rgba(148, 163, 184, 34)", "rgba(148, 163, 184, 75)")
+            )
+            return "手动", fg, bg, bd
+        clean = raw
+        for prefix in ("微信 · ", "微信·", "微信:", "微信 "):
+            if clean.startswith(prefix):
+                clean = clean[len(prefix) :].strip()
+                break
+        label = f"微信 · {cls._clip(clean, max_len)}" if clean else "微信"
+        fg, bg, bd = (
+            ("#047857", "rgba(16, 185, 129, 26)", "rgba(5, 150, 105, 85)")
+            if is_light
+            else ("#34d399", "rgba(16, 185, 129, 40)", "rgba(16, 185, 129, 95)")
+        )
+        return label, fg, bg, bd
+
     @staticmethod
     def _clip(text: str, max_len: int) -> str:
         s = (text or "").strip()
         return s if len(s) <= max_len else s[: max(1, max_len - 1)] + "…"
 
     @staticmethod
-    def _make_pill(text: str, fg: str, bg: str, tooltip: str = "", scale: float = 1.0) -> QLabel:
+    def _make_pill(
+        text: str,
+        fg: str,
+        bg: str,
+        tooltip: str = "",
+        scale: float = 1.0,
+        border: str = "",
+    ) -> QLabel:
         lbl = QLabel(text)
         if tooltip and tooltip != text:
             lbl.setToolTip(tooltip)
         fs = max(9, round(10.5 * scale))
-        pv = max(1, round(2 * scale))
-        ph = max(5, round(7 * scale))
+        pv = max(2, round(2.5 * scale))
+        ph = max(6, round(8 * scale))
+        bd_css = f"border: 1px solid {border};" if border else ""
+        lbl.setMinimumHeight(max(22, round(24 * scale)))
+        lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        lbl.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         lbl.setStyleSheet(
-            f"color: {fg}; background-color: {bg}; border-radius: 6px; padding: {pv}px {ph}px; font-size: {fs}px; font-weight: 600;"
+            f"color: {fg}; background-color: {bg}; {bd_css} border-radius: 6px; padding: {pv}px {ph}px; font-size: {fs}px; font-weight: 600;"
         )
+        lbl.adjustSize()
         return lbl
 
 
 class FloatingPillWidget(QWidget):
-    """Draggable compact floating emerald pill docked at screen edge."""
+    """Draggable compact floating pill docked at screen edge."""
 
     clicked_expand = Signal()
 
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None, *, app_mode: str = "hybrid"):
         super().__init__(parent)
+        self._app_mode = _normalize_app_mode(app_mode)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFixedSize(164, 46)
+        self.setFixedSize(208 if self._app_mode == "hybrid" else 172, 46)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._drag_start: QPoint | None = None
         self._moved = False
@@ -802,7 +1029,9 @@ class FloatingPillWidget(QWidget):
         inner = QHBoxLayout(self._shell)
         inner.setContentsMargins(14, 0, 12, 0)
         inner.setSpacing(8)
-        self._label = QLabel("● 微信待办 · 0")
+        default_lbl = "● 微信+QQ待办 · 0" if self._app_mode == "hybrid" else "● 微信待办 · 0"
+        self._label = QLabel(default_lbl)
+        self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         inner.addWidget(self._label)
         layout.addWidget(self._shell)
         self.set_theme("obsidian")
@@ -833,6 +1062,11 @@ class FloatingPillWidget(QWidget):
                 "rgba(47,133,90,155)",
                 "#276749",
             ),
+            "qq_midnight": (
+                "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0099ff, stop:0.6 #0ea5e9, stop:1 #0284c7)",
+                "rgba(186,230,253,135)",
+                "#ffffff",
+            ),
         }
         bg, border, fg = pill_styles.get(tid, pill_styles["obsidian"])
         self._shell.setStyleSheet(
@@ -843,8 +1077,13 @@ class FloatingPillWidget(QWidget):
         )
 
     def set_todo_count(self, count: int) -> None:
-        self._todo_count = count
-        self._label.setText(f"● 微信待办 · {count}" if count > 0 else "✓ 待办已清空")
+        self._todo_count = max(0, int(count))
+        if self._app_mode == "hybrid":
+            self._label.setText(
+                f"● 微信+QQ待办 · {self._todo_count}" if self._todo_count > 0 else "✓ 微信+QQ待办 · 0"
+            )
+        else:
+            self._label.setText(f"● 微信待办 · {self._todo_count}" if self._todo_count > 0 else "✓ 待办已清空")
 
     def mousePressEvent(self, event: Any) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -880,13 +1119,13 @@ class FloatingPillWidget(QWidget):
 class FloatingMiniWidget(QWidget):
     """Frameless translucent always-on-top desktop to-do widget with 8-way resize & zoom."""
 
-    DEFAULT_SIZE = (500, 720)
-    MIN_SIZE = (380, 420)
+    DEFAULT_SIZE = (500, 740)
+    MIN_SIZE = (430, 440)
     RESIZE_MARGIN = 14
     ZOOM_MIN = 0.85
     ZOOM_MAX = 1.40
     ZOOM_STEP = 0.10
-    SIZE_PRESETS = ((424, 620, "精巧"), (520, 740, "舒适"), (680, 860, "大窗"))
+    SIZE_PRESETS = ((440, 640, "精巧"), (520, 740, "舒适"), (680, 860, "大窗"))
 
     switch_to_main = Signal()
     collapse_to_pill = Signal()
@@ -900,9 +1139,11 @@ class FloatingMiniWidget(QWidget):
         parent: QWidget | None = None,
         *,
         state_path: Path | None = None,
+        app_mode: str = "hybrid",
     ):
         super().__init__(parent)
         self.store = store
+        self._app_mode = _normalize_app_mode(app_mode)
         if state_path is not None:
             self._state_path = state_path
         elif store.db_path.parent != DATA_DIR:
@@ -927,13 +1168,15 @@ class FloatingMiniWidget(QWidget):
 
         self._pinned = True
         self._filter = "todo"
+        self._platform_filter = "all"
         self._add_high = False
         self._drag_offset: QPoint | None = None
         self._resize_edges: str = ""
         self._resize_start_global: QPoint | None = None
         self._resize_start_geo: QRect | None = None
 
-        self.setWindowTitle("微信实时待办 · 桌面小浮窗")
+        win_title = "微信 + QQ 待办 · 桌面小浮窗" if self._app_mode == "hybrid" else "微信实时待办 · 桌面小浮窗"
+        self.setWindowTitle(win_title)
         self.setWindowIcon(make_app_icon())
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -975,7 +1218,7 @@ class FloatingMiniWidget(QWidget):
 
         title_col = QVBoxLayout()
         title_col.setSpacing(1)
-        self._title_lbl = QLabel("微信实时待办")
+        self._title_lbl = QLabel("微信 + QQ 待办" if self._app_mode == "hybrid" else "微信实时待办")
         self._title_lbl.setObjectName("BrandTitle")
         self._sub_lbl = QLabel("0/0 已完成")
         self._sub_lbl.setObjectName("BrandSub")
@@ -989,7 +1232,7 @@ class FloatingMiniWidget(QWidget):
         self._size_preset_btn.clicked.connect(self.cycle_size_preset)
         hl.addWidget(self._size_preset_btn)
 
-        self._pin_btn = QPushButton("📌")
+        self._pin_btn = QPushButton("钉")
         self._pin_btn.setProperty("iconBtn", True)
         self._pin_btn.setToolTip("置顶开/关（当前已置顶）")
         self._pin_btn.clicked.connect(self._toggle_pin)
@@ -1031,7 +1274,7 @@ class FloatingMiniWidget(QWidget):
         self._add_input.returnPressed.connect(self._add_task)
         add_lay.addWidget(self._add_input, 1)
 
-        self._prio_btn = QPushButton("⚡")
+        self._prio_btn = QPushButton("高优")
         self._prio_btn.setProperty("iconBtn", True)
         self._prio_btn.setToolTip("标记为高优待办")
         self._prio_btn.clicked.connect(self._toggle_add_high)
@@ -1087,6 +1330,25 @@ class FloatingMiniWidget(QWidget):
 
         shell_lay.addWidget(filter_wrap)
 
+        # Source Platform filter pills (`全部 (N)` | `微信 (N)` | `QQ (N)` | `手动 (N)`)
+        plat_wrap = QWidget()
+        plat_wrap.setObjectName("PlatformBar")
+        pl = QHBoxLayout(plat_wrap)
+        pl.setContentsMargins(12, 0, 12, 6)
+        pl.setSpacing(5)
+        self._platform_btns: dict[str, QPushButton] = {}
+        for pkey, plabel in PLATFORM_FILTER_OPTIONS:
+            pb = QPushButton(f"{plabel} (0)")
+            pb.setProperty("platChip", True)
+            pb.setProperty("platform", pkey)
+            pb.setProperty("active", pkey == self._platform_filter)
+            pb.setCursor(Qt.CursorShape.PointingHandCursor)
+            pb.clicked.connect(lambda _=False, pk=pkey: self._set_platform_filter(pk))
+            self._platform_btns[pkey] = pb
+            pl.addWidget(pb)
+        pl.addStretch(1)
+        shell_lay.addWidget(plat_wrap)
+
         # Scrollable tasks
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -1094,6 +1356,7 @@ class FloatingMiniWidget(QWidget):
         self._scroll = scroll
         self._list_host = QWidget()
         self._list_host.setMinimumWidth(0)
+        self._list_host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self._list_host.setStyleSheet("background: transparent;")
         self._list_lay = QVBoxLayout(self._list_host)
         self._list_lay.setContentsMargins(10, 4, 10, 12)
@@ -1115,14 +1378,17 @@ class FloatingMiniWidget(QWidget):
         foot_lay.setContentsMargins(10, 9, 6, 9)
         foot_lay.setSpacing(6)
 
-        self._patrol_btn = QPushButton("⚡ 巡检")
+        sync_idle_txt = "双源同步" if self._app_mode == "hybrid" else "立即巡检"
+        self._patrol_btn = QPushButton(sync_idle_txt)
         self._patrol_btn.setProperty("primary", True)
-        self._patrol_btn.setToolTip("立即离线 AI 巡检最新微信消息")
+        self._patrol_btn.setToolTip(
+            "立即同步微信 + QQ 最新消息并提炼待办" if self._app_mode == "hybrid" else "立即离线 AI 巡检最新微信消息"
+        )
         self._patrol_btn.clicked.connect(self.request_patrol.emit)
         foot_lay.addWidget(self._patrol_btn)
 
-        self._rescan_btn = QPushButton("🔄 3h")
-        self._rescan_btn.setToolTip("重新扫描最近 3 小时微信消息（自动去重，补抓漏掉的约定）")
+        self._rescan_btn = QPushButton("补扫 3h")
+        self._rescan_btn.setToolTip("重新扫描最近 3 小时聊天消息（自动去重，补抓漏掉的约定）")
         self._rescan_btn.clicked.connect(self.request_rescan.emit)
         foot_lay.addWidget(self._rescan_btn)
 
@@ -1282,7 +1548,8 @@ class FloatingMiniWidget(QWidget):
     def set_patrol_busy(self, busy: bool) -> None:
         self._patrol_btn.setEnabled(not busy)
         self._rescan_btn.setEnabled(not busy)
-        self._patrol_btn.setText("巡检中" if busy else "⚡ 巡检")
+        idle_txt = "双源同步" if self._app_mode == "hybrid" else "立即巡检"
+        self._patrol_btn.setText("同步中..." if busy else idle_txt)
 
     def _toggle_pin(self) -> None:
         self._pinned = not self._pinned
@@ -1312,6 +1579,17 @@ class FloatingMiniWidget(QWidget):
             btn.style().polish(btn)
         self.refresh_view()
 
+    def _set_platform_filter(self, platform: str) -> None:
+        key = str(platform or "all").strip().lower()
+        if key not in self._platform_btns:
+            key = "all"
+        self._platform_filter = key
+        for k, btn in self._platform_btns.items():
+            btn.setProperty("active", k == key)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+        self.refresh_view()
+
     def _add_task(self) -> None:
         title = self._add_input.text().strip()
         if not title:
@@ -1321,6 +1599,7 @@ class FloatingMiniWidget(QWidget):
             title=title,
             priority="high" if self._add_high else "normal",
             source_title="桌面小浮窗",
+            source_platform="manual",
             deduplicate=False,
         )
         self.data_changed.emit()
@@ -1338,12 +1617,12 @@ class FloatingMiniWidget(QWidget):
         self.data_changed.emit()
 
     def refresh_view(self) -> None:
-        tasks = sort_tasks_with_lead_time(self.store.list_tasks(include_done=True))
+        all_tasks = sort_tasks_with_lead_time(self.store.list_tasks(include_done=True))
         logs = self.store.list_sync_logs(limit=1)
-        todo_cnt = sum(1 for t in tasks if t.status != "done")
-        done_cnt = sum(1 for t in tasks if t.status == "done")
-        high_cnt = sum(1 for t in tasks if t.status != "done" and t.priority == "high")
-        total = len(tasks)
+        todo_cnt = sum(1 for t in all_tasks if t.status != "done")
+        done_cnt = sum(1 for t in all_tasks if t.status == "done")
+        high_cnt = sum(1 for t in all_tasks if t.status != "done" and t.priority == "high")
+        total = len(all_tasks)
         pct = (done_cnt / total * 100.0) if total else 0.0
 
         self._ring.set_percent(pct)
@@ -1353,20 +1632,49 @@ class FloatingMiniWidget(QWidget):
         self._filter_btns["all"].setText(f"全部 {total}")
         self._filter_btns["done"].setText(f"已完成 {done_cnt}")
 
+        if self._filter == "todo":
+            status_bucket = [t for t in all_tasks if t.status != "done"]
+        elif self._filter == "high":
+            status_bucket = [t for t in all_tasks if t.status != "done" and t.priority == "high"]
+        elif self._filter == "done":
+            status_bucket = [t for t in all_tasks if t.status == "done"]
+        else:
+            status_bucket = all_tasks
+
+        plat_counts = {"all": len(status_bucket), "wechat": 0, "qq": 0, "manual": 0}
+        for t in status_bucket:
+            plat = normalize_source_platform(
+                getattr(t, "source_platform", None),
+                source_bundle_id=t.source_bundle_id,
+                source_title=t.source_title,
+            )
+            if plat in plat_counts:
+                plat_counts[plat] += 1
+        for pkey, plabel in PLATFORM_FILTER_OPTIONS:
+            self._platform_btns[pkey].setText(f"{plabel} ({plat_counts.get(pkey, 0)})")
+
         if logs:
             l = logs[0]
             self._banner.setText(f"● {l.agent_name} · {l.synced_at[5:16]}：{l.summary}")
         else:
-            self._banner.setText("● 已就绪 · 本地微信待办实时同步")
+            ready_txt = "● 已就绪 · 微信 + QQ 双源本地实时同步" if self._app_mode == "hybrid" else "● 已就绪 · 本地微信待办实时同步"
+            self._banner.setText(ready_txt)
+
+        if self._platform_filter != "all":
+            plat_tasks = sort_tasks_with_lead_time(
+                self.store.list_tasks(include_done=True, source_platform=self._platform_filter)
+            )
+        else:
+            plat_tasks = all_tasks
 
         if self._filter == "todo":
-            visible = [t for t in tasks if t.status != "done"]
+            visible = [t for t in plat_tasks if t.status != "done"]
         elif self._filter == "high":
-            visible = [t for t in tasks if t.status != "done" and t.priority == "high"]
+            visible = [t for t in plat_tasks if t.status != "done" and t.priority == "high"]
         elif self._filter == "done":
-            visible = [t for t in tasks if t.status == "done"]
+            visible = [t for t in plat_tasks if t.status == "done"]
         else:
-            visible = tasks
+            visible = plat_tasks
 
         while self._list_lay.count() > 1:
             item = self._list_lay.takeAt(0)
@@ -1377,7 +1685,7 @@ class FloatingMiniWidget(QWidget):
                 w.deleteLater()
 
         if not visible:
-            empty = QLabel("当前分类下没有待办事项 ✨")
+            empty = QLabel("当前分类下没有待办事项")
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             empty.setObjectName("MutedLabel")
             empty.setStyleSheet("font-size: 13px; padding: 36px 8px; background: transparent;")
@@ -1583,11 +1891,20 @@ class DesktopMainWindow(QMainWindow):
         parent: QWidget | None = None,
         *,
         worker_config_path: Path | None = None,
+        hybrid_config_path: Path | None = None,
         state_path: Path | None = None,
+        app_mode: str = "hybrid",
     ):
         super().__init__(parent)
         self.store = store
+        self._app_mode = _normalize_app_mode(app_mode)
         self._worker_config_path_override = worker_config_path
+        if hybrid_config_path is not None:
+            self._hybrid_config_path_override: Path | None = Path(hybrid_config_path)
+        elif store.db_path.parent != DATA_DIR:
+            self._hybrid_config_path_override = store.db_path.parent / "hybrid_sources.json"
+        else:
+            self._hybrid_config_path_override = None
         if state_path is not None:
             self._state_path = state_path
         elif store.db_path.parent != DATA_DIR:
@@ -1602,14 +1919,24 @@ class DesktopMainWindow(QMainWindow):
         self._cfg_dirty = False
         self._cfg_loaded_once = False
         self._cfg_syncing = False
+        self._hybrid_cfg_loaded_once = False
+        self._hybrid_cfg_dirty = False
         self._llm_test_thread: LLMConnectionTestWorkerThread | None = None
         self._llm_models_thread: LLMModelListWorkerThread | None = None
+        self._qq_test_thread: QQSourceTestWorkerThread | None = None
+        self._update_check_thread: UpdateCheckWorkerThread | None = None
+        self._update_apply_thread: UpdateApplyWorkerThread | None = None
+        self._latest_update_info: dict[str, Any] | None = None
         self._filter = "todo"
+        self._platform_filter = "all"
         self._sort_mode = "time"
-        self.setWindowTitle("微信实时待办 · 桌面工作台")
+        is_hybrid = self._app_mode == "hybrid"
+        self.setWindowTitle(
+            f"微信 + QQ 待办工作台 · v{APP_VERSION[:3]}" if is_hybrid else "微信实时待办 · 桌面工作台"
+        )
         self.setWindowIcon(make_app_icon())
-        self.resize(1100, 720)
-        self.setMinimumSize(880, 580)
+        self.resize(1160, 760)
+        self.setMinimumSize(1090, 660)
 
         root = QWidget()
         root.setObjectName("MainRoot")
@@ -1621,7 +1948,7 @@ class DesktopMainWindow(QMainWindow):
         # Left Sidebar
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(216)
+        sidebar.setFixedWidth(228)
         sb_lay = QVBoxLayout(sidebar)
         sb_lay.setContentsMargins(16, 20, 16, 16)
         sb_lay.setSpacing(8)
@@ -1633,12 +1960,12 @@ class DesktopMainWindow(QMainWindow):
         brand_row.addWidget(icon_lbl)
         b_col = QVBoxLayout()
         b_col.setSpacing(1)
-        b_t = QLabel("微信待办助手")
+        b_t = QLabel("微信+QQ待办" if is_hybrid else "微信待办助手")
         b_t.setObjectName("BrandTitle")
         b_t.setStyleSheet("font-size: 15px; font-weight: 800;")
-        b_s = QLabel("PURE TODO SYNC")
+        b_s = QLabel(f"HYBRID · v{APP_VERSION}" if is_hybrid else "PURE TODO SYNC")
         b_s.setObjectName("BrandSub")
-        b_s.setStyleSheet("font-size: 10px; font-weight: 700; letter-spacing: 1px;")
+        b_s.setStyleSheet("font-size: 10px; font-weight: 700; letter-spacing: 0.6px;")
         b_col.addWidget(b_t)
         b_col.addWidget(b_s)
         brand_row.addLayout(b_col, 1)
@@ -1646,8 +1973,8 @@ class DesktopMainWindow(QMainWindow):
         sb_lay.addSpacing(14)
 
         nav_labels = (
-            "📋  日常待办",
-            "🤖  微信同步与 AI",
+            "日常待办",
+            "双源同步与 AI" if is_hybrid else "微信同步与 AI",
         )
         self._nav_btns: list[QPushButton] = []
         for idx, text in enumerate(nav_labels):
@@ -1661,13 +1988,13 @@ class DesktopMainWindow(QMainWindow):
 
         sb_lay.addStretch(1)
 
-        # Compact 4-skin theme selector
+        # Compact 5-skin theme selector
         theme_card = QFrame()
         theme_card.setObjectName("ThemeCard")
         t_lay = QVBoxLayout(theme_card)
         t_lay.setContentsMargins(10, 8, 10, 8)
         t_lay.setSpacing(6)
-        t_lbl = QLabel("🎨 界面风格")
+        t_lbl = QLabel("界面风格")
         t_lbl.setObjectName("MutedLabel")
         t_lbl.setStyleSheet("font-size: 11px; font-weight: 700;")
         t_lay.addWidget(t_lbl)
@@ -1682,14 +2009,16 @@ class DesktopMainWindow(QMainWindow):
         t_lay.addWidget(self._theme_combo)
         sb_lay.addWidget(theme_card)
 
-        self._side_sync_btn = QPushButton("🔄 立即同步微信")
+        self._side_sync_btn = QPushButton("立即双源同步" if is_hybrid else "立即同步微信")
         self._side_sync_btn.setProperty("primary", True)
         self._side_sync_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._side_sync_btn.setToolTip("立即读取本地最新微信消息并提取待办")
+        self._side_sync_btn.setToolTip(
+            "立即同步本地微信 + QQ 最新消息并提取待办" if is_hybrid else "立即读取本地最新微信消息并提取待办"
+        )
         self._side_sync_btn.clicked.connect(self.request_patrol.emit)
         sb_lay.addWidget(self._side_sync_btn)
 
-        to_float_btn = QPushButton("📌 切到置顶悬浮窗")
+        to_float_btn = QPushButton("切到置顶悬浮窗")
         to_float_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         to_float_btn.clicked.connect(self.switch_to_floating.emit)
         sb_lay.addWidget(to_float_btn)
@@ -1701,13 +2030,43 @@ class DesktopMainWindow(QMainWindow):
 
         main_lay.addWidget(sidebar)
 
-        # Right Stacked Pages (Tab 0: Daily To-Dos, Tab 1: WeChat Sync & AI Settings)
+        # Right Container: Subtle Top Update Banner (hidden by default) + Stacked Pages
+        right_col = QVBoxLayout()
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(0)
+
+        self._update_banner = QFrame()
+        self._update_banner.setObjectName("UpdateBanner")
+        ub_lay = QHBoxLayout(self._update_banner)
+        ub_lay.setContentsMargins(20, 7, 14, 7)
+        ub_lay.setSpacing(10)
+        self._update_banner_lbl = QLabel("")
+        self._update_banner_lbl.setObjectName("UpdateBannerText")
+        ub_lay.addWidget(self._update_banner_lbl, 1)
+        self._update_banner_btn = QPushButton("点此一键更新")
+        self._update_banner_btn.setProperty("primary", True)
+        self._update_banner_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._update_banner_btn.clicked.connect(self._on_update_banner_clicked)
+        ub_lay.addWidget(self._update_banner_btn)
+        self._update_banner_close_btn = QPushButton("×")
+        self._update_banner_close_btn.setProperty("danger", True)
+        self._update_banner_close_btn.setFixedSize(24, 24)
+        self._update_banner_close_btn.setToolTip("暂不提示")
+        self._update_banner_close_btn.clicked.connect(self._update_banner.hide)
+        ub_lay.addWidget(self._update_banner_close_btn)
+        self._update_banner.setVisible(False)
+        right_col.addWidget(self._update_banner)
+
+        # Right Stacked Pages (Tab 0: Daily To-Dos, Tab 1: Dual-Source Sync & AI Settings)
         self._stack = QStackedWidget()
         self._stack.addWidget(self._build_todo_page())
         self._stack.addWidget(self._build_ai_page())
         self._stack.setCurrentIndex(0)
-        main_lay.addWidget(self._stack, 1)
+        right_col.addWidget(self._stack, 1)
+        main_lay.addLayout(right_col, 1)
         self._apply_theme_widgets(self._theme_id)
+        self._load_hybrid_cfg(force=True)
+        self._maybe_schedule_startup_update_check()
 
     def current_theme(self) -> str:
         return self._theme_id
@@ -1743,21 +2102,21 @@ class DesktopMainWindow(QMainWindow):
             bg = "rgba(100,116,139,22)" if is_light else "rgba(100,116,139,30)"
             bd = "rgba(100,116,139,85)" if is_light else "rgba(148,163,184,70)"
             self._cfg_privacy_lbl.setStyleSheet(
-                f"background: {bg}; border: 1px solid {bd}; border-radius: 8px; padding: 6px 10px; color: {fg}; font-size: 12px;"
+                f"background: {bg}; border: 1px solid {bd}; border-radius: 8px; padding: 8px 12px; color: {fg}; font-size: 12px;"
             )
         elif code in ("ollama", "local_openai"):
             fg = "#047857" if is_light else "#6ee7b7"
             bg = "rgba(16,185,129,22)" if is_light else "rgba(16,185,129,28)"
             bd = "rgba(5,150,105,110)" if is_light else "rgba(52,211,153,100)"
             self._cfg_privacy_lbl.setStyleSheet(
-                f"background: {bg}; border: 1px solid {bd}; border-radius: 8px; padding: 6px 10px; color: {fg}; font-size: 12px; font-weight: 600;"
+                f"background: {bg}; border: 1px solid {bd}; border-radius: 8px; padding: 8px 12px; color: {fg}; font-size: 12px; font-weight: 600;"
             )
         else:
             fg = "#0369a1" if is_light else "#7dd3fc"
             bg = "rgba(2,132,199,18)" if is_light else "rgba(56,189,248,24)"
             bd = "rgba(2,132,199,95)" if is_light else "rgba(56,189,248,95)"
             self._cfg_privacy_lbl.setStyleSheet(
-                f"background: {bg}; border: 1px solid {bd}; border-radius: 8px; padding: 6px 10px; color: {fg}; font-size: 12px; font-weight: 600;"
+                f"background: {bg}; border: 1px solid {bd}; border-radius: 8px; padding: 8px 12px; color: {fg}; font-size: 12px; font-weight: 600;"
             )
 
     def set_theme(self, theme_id: str, *, persist: bool = True) -> None:
@@ -1795,20 +2154,21 @@ class DesktopMainWindow(QMainWindow):
         lay.setSpacing(14)
 
         # Top header
+        is_hybrid = self._app_mode == "hybrid"
         top = QHBoxLayout()
-        h_lbl = QLabel("微信待办同步中心")
+        h_lbl = QLabel("微信 + QQ 待办中心" if is_hybrid else "微信待办同步中心")
         h_lbl.setObjectName("PageHeading")
         h_lbl.setStyleSheet("font-size: 21px; font-weight: 800;")
         top.addWidget(h_lbl)
         top.addStretch(1)
 
-        self._main_patrol_btn = QPushButton("⚡ 立即同步微信")
+        self._main_patrol_btn = QPushButton("立即双源同步" if is_hybrid else "立即同步微信")
         self._main_patrol_btn.setProperty("primary", True)
         self._main_patrol_btn.clicked.connect(self.request_patrol.emit)
         top.addWidget(self._main_patrol_btn)
 
-        self._main_rescan_btn = QPushButton("🔄 补扫3h")
-        self._main_rescan_btn.setToolTip("重新扫描最近 3 小时微信消息（自动去重，补抓漏掉的约定）")
+        self._main_rescan_btn = QPushButton("补扫 3h")
+        self._main_rescan_btn.setToolTip("重新扫描最近 3 小时聊天消息（自动去重，补抓漏掉的约定）")
         self._main_rescan_btn.clicked.connect(self.request_rescan.emit)
         top.addWidget(self._main_rescan_btn)
 
@@ -1881,17 +2241,44 @@ class DesktopMainWindow(QMainWindow):
             bar.addWidget(b)
         bar.addStretch(1)
         self._m_sort = QComboBox()
-        self._m_sort.addItems(["🕒 按时间排序", "🔥 按优先级排序"])
-        self._m_sort.setFixedWidth(138)
+        self._m_sort.addItems(["按时间排序", "按优先级排序"])
+        self._m_sort.setFixedWidth(132)
         self._m_sort.currentIndexChanged.connect(self._on_sort_changed)
         bar.addWidget(self._m_sort)
 
         self._m_search = QLineEdit()
-        self._m_search.setPlaceholderText("搜索待办关键词...")
-        self._m_search.setFixedWidth(200)
+        self._m_search.setPlaceholderText("搜索待办关键词或群名...")
+        self._m_search.setFixedWidth(210)
         self._m_search.textChanged.connect(lambda _: self.refresh_view())
         bar.addWidget(self._m_search)
         lay.addLayout(bar)
+
+        # Source Platform Filter Bar (`全部 (N)` | `微信 (N)` | `QQ (N)` | `手动 (N)`)
+        plat_bar = QHBoxLayout()
+        plat_bar.setContentsMargins(0, 0, 0, 0)
+        plat_bar.setSpacing(7)
+        plat_lbl = QLabel("来源筛选：")
+        plat_lbl.setObjectName("MutedLabel")
+        plat_lbl.setStyleSheet("font-size: 12px; font-weight: 700;")
+        plat_bar.addWidget(plat_lbl)
+        self._m_platform_btns: dict[str, QPushButton] = {}
+        for pkey, plabel in PLATFORM_FILTER_OPTIONS:
+            pb = QPushButton(f"{plabel} (0)")
+            pb.setProperty("platChip", True)
+            pb.setProperty("platform", pkey)
+            pb.setProperty("active", pkey == self._platform_filter)
+            pb.setCursor(Qt.CursorShape.PointingHandCursor)
+            pb.clicked.connect(lambda _=False, pk=pkey: self._set_platform_filter(pk))
+            self._m_platform_btns[pkey] = pb
+            plat_bar.addWidget(pb)
+        plat_bar.addStretch(1)
+        self._m_source_hint = QLabel(
+            "微信 + QQ 双源统一聚合 · 独立容错" if self._app_mode == "hybrid" else "本地微信待办单源视图"
+        )
+        self._m_source_hint.setObjectName("MutedLabel")
+        self._m_source_hint.setStyleSheet("font-size: 11.5px;")
+        plat_bar.addWidget(self._m_source_hint)
+        lay.addLayout(plat_bar)
 
         # Scroll list
         scroll = QScrollArea()
@@ -1900,6 +2287,7 @@ class DesktopMainWindow(QMainWindow):
         self._scroll = scroll
         self._m_list_host = QWidget()
         self._m_list_host.setMinimumWidth(0)
+        self._m_list_host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self._m_list_host.setStyleSheet("background: transparent;")
         self._m_list_lay = QVBoxLayout(self._m_list_host)
         self._m_list_lay.setContentsMargins(0, 2, 6, 8)
@@ -1926,26 +2314,43 @@ class DesktopMainWindow(QMainWindow):
         return l2
 
     def _build_ai_page(self) -> QWidget:
+        is_hybrid = self._app_mode == "hybrid"
+        page_scroll = QScrollArea()
+        page_scroll.setWidgetResizable(True)
+        page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         page = QWidget()
+        page.setObjectName("SyncPage")
+        page.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        page.setStyleSheet("QWidget#SyncPage { background: transparent; }")
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(24, 20, 24, 18)
-        lay.setSpacing(14)
+        lay.setContentsMargins(24, 18, 24, 20)
+        lay.setSpacing(12)
 
-        h = QLabel("微信同步 & AI 模型配置")
+        h = QLabel("双源同步与 AI 模型配置" if is_hybrid else "微信同步 & AI 模型配置")
         h.setObjectName("PageHeading")
-        h.setStyleSheet("font-size: 21px; font-weight: 800;")
+        h.setStyleSheet("font-size: 20px; font-weight: 800;")
         lay.addWidget(h)
-        sub_h = QLabel("本地微信只读解码 · 自由切换本地模型 (Ollama / LM Studio) 与 DeepSeek / OpenAI 兼容 API")
+        sub_h = QLabel(
+            "微信 4.x + QQNT 双源本地只读同步 · 自由切换 Ollama / LM Studio / DeepSeek / OpenAI 兼容 API · 内置 GitHub 安全更新"
+            if is_hybrid
+            else "本地微信只读解码 · 自由切换本地模型 (Ollama / LM Studio) 与 DeepSeek / OpenAI 兼容 API"
+        )
         sub_h.setObjectName("MutedLabel")
-        sub_h.setStyleSheet("font-size: 12.5px;")
+        sub_h.setStyleSheet("font-size: 12px;")
         sub_h.setWordWrap(True)
         lay.addWidget(sub_h)
 
         cfg_card = QFrame()
         cfg_card.setObjectName("PanelCard")
+        cfg_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         cl = QVBoxLayout(cfg_card)
-        cl.setContentsMargins(18, 16, 18, 16)
+        cl.setContentsMargins(16, 14, 16, 14)
         cl.setSpacing(10)
+
+        ai_sec = QLabel("1. 微信 4.x 本地解码与 AI 提炼引擎")
+        ai_sec.setObjectName("BrandTitle")
+        ai_sec.setStyleSheet("font-size: 14px; font-weight: 800;")
+        cl.addWidget(ai_sec)
 
         row1 = QHBoxLayout()
         row1.setSpacing(10)
@@ -1954,26 +2359,32 @@ class DesktopMainWindow(QMainWindow):
         for code, label in AI_BACKEND_OPTIONS:
             self._cfg_backend.addItem(label, code)
         self._cfg_backend.setMinimumWidth(260)
+        self._cfg_backend.setMinimumHeight(34)
         self._cfg_backend.currentIndexChanged.connect(self._on_backend_changed)
         row1.addWidget(self._cfg_backend, 1)
 
         row1.addWidget(QLabel("巡检间隔(分)："))
         self._cfg_interval = QSpinBox()
         self._cfg_interval.setRange(5, 180)
+        self._cfg_interval.setMinimumWidth(86)
+        self._cfg_interval.setMinimumHeight(34)
         self._cfg_interval.valueChanged.connect(self._on_cfg_field_edited)
         row1.addWidget(self._cfg_interval)
         cl.addLayout(row1)
 
         self._cfg_privacy_lbl = QLabel("")
         self._cfg_privacy_lbl.setWordWrap(True)
+        self._cfg_privacy_lbl.setMinimumHeight(36)
+        self._cfg_privacy_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         cl.addWidget(self._cfg_privacy_lbl)
 
         row_url = QHBoxLayout()
         row_url.setSpacing(8)
         url_lbl = QLabel("接口地址：")
-        url_lbl.setFixedWidth(68)
+        url_lbl.setFixedWidth(74)
         row_url.addWidget(url_lbl)
         self._cfg_base_url = QLineEdit()
+        self._cfg_base_url.setMinimumHeight(34)
         self._cfg_base_url.setPlaceholderText("http://127.0.0.1:11434")
         self._cfg_base_url.textChanged.connect(self._on_cfg_field_edited)
         row_url.addWidget(self._cfg_base_url, 1)
@@ -1982,20 +2393,23 @@ class DesktopMainWindow(QMainWindow):
         row_model = QHBoxLayout()
         row_model.setSpacing(8)
         model_lbl = QLabel("模型名称：")
-        model_lbl.setFixedWidth(68)
+        model_lbl.setFixedWidth(74)
         row_model.addWidget(model_lbl)
         self._cfg_model = QLineEdit()
+        self._cfg_model.setMinimumHeight(34)
         self._cfg_model.setPlaceholderText("qwen2.5:7b")
         self._cfg_model.textChanged.connect(self._on_cfg_field_edited)
         row_model.addWidget(self._cfg_model, 1)
 
         self._cfg_model_picker = QComboBox()
         self._cfg_model_picker.setMinimumWidth(170)
+        self._cfg_model_picker.setMinimumHeight(34)
         self._cfg_model_picker.setToolTip("快速选择推荐模型或已检测到的模型")
         self._cfg_model_picker.activated.connect(self._on_model_picker_activated)
         row_model.addWidget(self._cfg_model_picker)
 
-        self._fetch_models_btn = QPushButton("🔄 获取模型")
+        self._fetch_models_btn = QPushButton("获取模型")
+        self._fetch_models_btn.setMinimumHeight(34)
         self._fetch_models_btn.clicked.connect(self._start_fetch_models)
         row_model.addWidget(self._fetch_models_btn)
         cl.addLayout(row_model)
@@ -2003,9 +2417,10 @@ class DesktopMainWindow(QMainWindow):
         row_key = QHBoxLayout()
         row_key.setSpacing(8)
         key_lbl = QLabel("API Key：")
-        key_lbl.setFixedWidth(68)
+        key_lbl.setFixedWidth(74)
         row_key.addWidget(key_lbl)
         self._cfg_api_key = QLineEdit()
+        self._cfg_api_key.setMinimumHeight(34)
         self._cfg_api_key.setEchoMode(QLineEdit.EchoMode.Password)
         self._cfg_api_key.textChanged.connect(self._on_cfg_field_edited)
         row_key.addWidget(self._cfg_api_key, 1)
@@ -2015,6 +2430,7 @@ class DesktopMainWindow(QMainWindow):
         self._cfg_key_toggle_btn.setCheckable(True)
         self._cfg_key_toggle_btn.setToolTip("显示 / 隐藏 API Key")
         self._cfg_key_toggle_btn.setFixedWidth(48)
+        self._cfg_key_toggle_btn.setMinimumHeight(34)
         self._cfg_key_toggle_btn.clicked.connect(self._toggle_api_key_visibility)
         row_key.addWidget(self._cfg_key_toggle_btn)
         cl.addLayout(row_key)
@@ -2027,45 +2443,269 @@ class DesktopMainWindow(QMainWindow):
         self._cfg_msg.setStyleSheet("font-size: 12px;")
         row2.addWidget(self._cfg_msg, 1)
 
-        self._test_llm_btn = QPushButton("🔌 测试连接")
+        self._test_llm_btn = QPushButton("测试连接")
+        self._test_llm_btn.setMinimumHeight(34)
         self._test_llm_btn.clicked.connect(self._start_test_llm)
         row2.addWidget(self._test_llm_btn)
 
         save_btn = QPushButton("保存配置")
         save_btn.setProperty("primary", True)
+        save_btn.setMinimumHeight(34)
         save_btn.clicked.connect(self._save_worker_cfg)
         row2.addWidget(save_btn)
 
-        self._ai_run_btn = QPushButton("⚡ 立即同步一次")
+        self._ai_run_btn = QPushButton("立即同步一次")
+        self._ai_run_btn.setMinimumHeight(34)
         self._ai_run_btn.clicked.connect(self.request_patrol.emit)
         row2.addWidget(self._ai_run_btn)
         cl.addLayout(row2)
-        lay.addWidget(cfg_card)
-
         self._svc_status_lbl = QLabel("服务检测中...")
         self._svc_status_lbl.setObjectName("MutedLabel")
         self._svc_status_lbl.setWordWrap(True)
-        self._svc_status_lbl.setStyleSheet("font-size: 12.5px;")
-        lay.addWidget(self._svc_status_lbl)
+        self._svc_status_lbl.setStyleSheet("font-size: 12px;")
+        cl.addWidget(self._svc_status_lbl)
+        lay.addWidget(cfg_card)
 
         self._apply_backend_ui("ollama", fill_fields=True)
 
+        # 2. QQ Dual-Source Sync Configuration Card
+        self._qq_card = self._build_qq_source_card()
+        self._qq_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        lay.addWidget(self._qq_card)
+
+        # 3. Built-in GitHub Software Auto-Updater Card
+        self._updater_card = self._build_updater_card()
+        self._updater_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        lay.addWidget(self._updater_card)
+
         log_h = QLabel("最近同步记录")
         log_h.setObjectName("SectionHeading")
-        log_h.setStyleSheet("font-size: 14px; font-weight: 700;")
+        log_h.setStyleSheet("font-size: 13.5px; font-weight: 700;")
         lay.addWidget(log_h)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
         self._logs_host = QWidget()
+        self._logs_host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self._logs_host.setStyleSheet("background: transparent;")
         self._logs_lay = QVBoxLayout(self._logs_host)
-        self._logs_lay.setContentsMargins(0, 0, 6, 8)
+        self._logs_lay.setContentsMargins(0, 0, 0, 8)
         self._logs_lay.setSpacing(8)
         self._logs_lay.addStretch(1)
-        scroll.setWidget(self._logs_host)
-        lay.addWidget(scroll, 1)
-        return page
+        lay.addWidget(self._logs_host)
+        lay.addStretch(1)
+
+        page_scroll.setWidget(page)
+        self._ai_page_scroll = page_scroll
+        return page_scroll
+
+    def _build_qq_source_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("PanelCard")
+        ql = QVBoxLayout(card)
+        ql.setContentsMargins(16, 14, 16, 14)
+        ql.setSpacing(9)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(10)
+        sec_lbl = QLabel("2. QQ 双源同步配置（本地只读 · 独立容错）")
+        sec_lbl.setObjectName("BrandTitle")
+        sec_lbl.setStyleSheet("font-size: 14px; font-weight: 800;")
+        hdr.addWidget(sec_lbl)
+        hdr.addStretch(1)
+
+        self._wechat_enabled_chk = QCheckBox("启用微信同步")
+        self._wechat_enabled_chk.setChecked(True)
+        self._wechat_enabled_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._wechat_enabled_chk.stateChanged.connect(self._on_hybrid_field_edited)
+        hdr.addWidget(self._wechat_enabled_chk)
+
+        self._qq_enabled_chk = QCheckBox("启用 QQ 同步")
+        self._qq_enabled_chk.setChecked(True)
+        self._qq_enabled_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._qq_enabled_chk.stateChanged.connect(self._on_hybrid_field_edited)
+        hdr.addWidget(self._qq_enabled_chk)
+        ql.addLayout(hdr)
+
+        row_mode = QHBoxLayout()
+        row_mode.setSpacing(8)
+        m_lbl = QLabel("QQ 模式：")
+        m_lbl.setFixedWidth(74)
+        row_mode.addWidget(m_lbl)
+        self._qq_mode_combo = QComboBox()
+        self._qq_mode_combo.setMinimumHeight(34)
+        for code, label in QQ_SOURCE_MODE_OPTIONS:
+            self._qq_mode_combo.addItem(label, code)
+        self._qq_mode_combo.currentIndexChanged.connect(self._on_hybrid_field_edited)
+        row_mode.addWidget(self._qq_mode_combo, 1)
+
+        self._qq_detect_btn = QPushButton("自动检测本机 QQ")
+        self._qq_detect_btn.setMinimumHeight(34)
+        self._qq_detect_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._qq_detect_btn.clicked.connect(self._on_detect_qq_dbs)
+        row_mode.addWidget(self._qq_detect_btn)
+        ql.addLayout(row_mode)
+
+        row_db = QHBoxLayout()
+        row_db.setSpacing(8)
+        db_lbl = QLabel("QQ 数据库：")
+        db_lbl.setFixedWidth(74)
+        row_db.addWidget(db_lbl)
+        self._qq_db_path = QLineEdit()
+        self._qq_db_path.setMinimumHeight(34)
+        self._qq_db_path.setPlaceholderText("自动探测或选择 QQNT nt_msg.db / nt_msg_plain.db")
+        self._qq_db_path.textChanged.connect(self._on_hybrid_field_edited)
+        row_db.addWidget(self._qq_db_path, 1)
+
+        qq_browse_btn = QPushButton("浏览")
+        qq_browse_btn.setMinimumHeight(34)
+        qq_browse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        qq_browse_btn.clicked.connect(self._on_browse_qq_db)
+        row_db.addWidget(qq_browse_btn)
+        ql.addLayout(row_db)
+
+        row_key = QHBoxLayout()
+        row_key.setSpacing(8)
+        k_lbl = QLabel("DB Key：")
+        k_lbl.setFixedWidth(74)
+        row_key.addWidget(k_lbl)
+        self._qq_db_key = QLineEdit()
+        self._qq_db_key.setMinimumHeight(34)
+        self._qq_db_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self._qq_db_key.setPlaceholderText("SQLCipher 密钥（明文 nt_msg_plain.db 可留空）")
+        self._qq_db_key.textChanged.connect(self._on_hybrid_field_edited)
+        row_key.addWidget(self._qq_db_key, 1)
+
+        self._qq_key_toggle_btn = QPushButton("显示")
+        self._qq_key_toggle_btn.setProperty("iconBtn", True)
+        self._qq_key_toggle_btn.setCheckable(True)
+        self._qq_key_toggle_btn.setFixedWidth(48)
+        self._qq_key_toggle_btn.setMinimumHeight(34)
+        self._qq_key_toggle_btn.clicked.connect(
+            lambda: self._toggle_secret_field(self._qq_db_key, self._qq_key_toggle_btn)
+        )
+        row_key.addWidget(self._qq_key_toggle_btn)
+        ql.addLayout(row_key)
+
+        row_ob = QHBoxLayout()
+        row_ob.setSpacing(8)
+        ob_lbl = QLabel("OneBot：")
+        ob_lbl.setFixedWidth(74)
+        row_ob.addWidget(ob_lbl)
+        self._qq_onebot_url = QLineEdit()
+        self._qq_onebot_url.setMinimumHeight(34)
+        self._qq_onebot_url.setPlaceholderText("http://127.0.0.1:3000")
+        self._qq_onebot_url.textChanged.connect(self._on_hybrid_field_edited)
+        row_ob.addWidget(self._qq_onebot_url, 2)
+
+        self._qq_onebot_token = QLineEdit()
+        self._qq_onebot_token.setMinimumHeight(34)
+        self._qq_onebot_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self._qq_onebot_token.setPlaceholderText("OneBot Token（可选）")
+        self._qq_onebot_token.textChanged.connect(self._on_hybrid_field_edited)
+        row_ob.addWidget(self._qq_onebot_token, 1)
+
+        self._qq_tok_toggle_btn = QPushButton("显示")
+        self._qq_tok_toggle_btn.setProperty("iconBtn", True)
+        self._qq_tok_toggle_btn.setCheckable(True)
+        self._qq_tok_toggle_btn.setFixedWidth(48)
+        self._qq_tok_toggle_btn.setMinimumHeight(34)
+        self._qq_tok_toggle_btn.clicked.connect(
+            lambda: self._toggle_secret_field(self._qq_onebot_token, self._qq_tok_toggle_btn)
+        )
+        row_ob.addWidget(self._qq_tok_toggle_btn)
+        ql.addLayout(row_ob)
+
+        row_act = QHBoxLayout()
+        row_act.setSpacing(8)
+        self._qq_cfg_msg = QLabel("提示：支持自动检测本机 QQNT 或配置本机 OneBot 只读接口，支持导入旧 QQ 待办库。")
+        self._qq_cfg_msg.setObjectName("MutedLabel")
+        self._qq_cfg_msg.setWordWrap(True)
+        self._qq_cfg_msg.setStyleSheet("font-size: 12px;")
+        row_act.addWidget(self._qq_cfg_msg, 1)
+
+        self._qq_test_btn = QPushButton("测试 QQ 连接")
+        self._qq_test_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._qq_test_btn.clicked.connect(self._start_test_qq_source)
+        row_act.addWidget(self._qq_test_btn)
+
+        self._qq_import_btn = QPushButton("导入旧 QQ 待办库")
+        self._qq_import_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._qq_import_btn.clicked.connect(lambda: self.import_qq_store())
+        row_act.addWidget(self._qq_import_btn)
+
+        self._qq_save_btn = QPushButton("保存 QQ 配置")
+        self._qq_save_btn.setProperty("primary", True)
+        self._qq_save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._qq_save_btn.clicked.connect(self._save_hybrid_cfg)
+        row_act.addWidget(self._qq_save_btn)
+        ql.addLayout(row_act)
+        return card
+
+    def _build_updater_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("PanelCard")
+        ul = QVBoxLayout(card)
+        ul.setContentsMargins(16, 14, 16, 14)
+        ul.setSpacing(8)
+
+        mode = detect_install_mode(PROJECT_ROOT)
+        mode_zh = "Git 仓库模式" if mode == "git" else "ZIP 绿色包模式"
+
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        sec_lbl = QLabel("3. GitHub 软件更新")
+        sec_lbl.setObjectName("BrandTitle")
+        sec_lbl.setStyleSheet("font-size: 14px; font-weight: 800;")
+        top.addWidget(sec_lbl)
+
+        self._upd_ver_lbl = QLabel(f"当前版本 v{APP_VERSION} · {mode_zh}")
+        self._upd_ver_lbl.setObjectName("BrandSub")
+        self._upd_ver_lbl.setStyleSheet("font-size: 12px; font-weight: 700;")
+        top.addWidget(self._upd_ver_lbl)
+        top.addStretch(1)
+
+        self._upd_auto_chk = QCheckBox("启动时静默检查新版本")
+        self._upd_auto_chk.setChecked(True)
+        self._upd_auto_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._upd_auto_chk.stateChanged.connect(self._on_hybrid_field_edited)
+        top.addWidget(self._upd_auto_chk)
+        ul.addLayout(top)
+
+        self._upd_status_lbl = QLabel("点击「检查更新」获取 GitHub 最新版本；更新自动保护 .env、数据库与个人配置。")
+        self._upd_status_lbl.setObjectName("MutedLabel")
+        self._upd_status_lbl.setWordWrap(True)
+        self._upd_status_lbl.setStyleSheet("font-size: 12px;")
+        ul.addWidget(self._upd_status_lbl)
+
+        self._upd_notes_lbl = QLabel("")
+        self._upd_notes_lbl.setObjectName("LogBody")
+        self._upd_notes_lbl.setWordWrap(True)
+        self._upd_notes_lbl.setStyleSheet("font-size: 12px;")
+        self._upd_notes_lbl.setVisible(False)
+        ul.addWidget(self._upd_notes_lbl)
+
+        act = QHBoxLayout()
+        act.setSpacing(8)
+        act.addStretch(1)
+
+        self._upd_web_btn = QPushButton("GitHub 发布页")
+        self._upd_web_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._upd_web_btn.clicked.connect(self._open_release_page)
+        act.addWidget(self._upd_web_btn)
+
+        self._upd_check_btn = QPushButton("检查更新")
+        self._upd_check_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._upd_check_btn.clicked.connect(self.start_check_updates)
+        act.addWidget(self._upd_check_btn)
+
+        self._upd_apply_btn = QPushButton("一键安全更新")
+        self._upd_apply_btn.setProperty("primary", True)
+        self._upd_apply_btn.setEnabled(False)
+        self._upd_apply_btn.setToolTip("发现新版本后可一键更新，自动备份旧代码并跳过 .env 与数据库")
+        self._upd_apply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._upd_apply_btn.clicked.connect(self.start_apply_update)
+        act.addWidget(self._upd_apply_btn)
+        ul.addLayout(act)
+        return card
 
     def _get_worker_config_path(self) -> Path:
         return self._worker_config_path_override or WORKER_CONFIG_PATH
@@ -2417,14 +3057,262 @@ class DesktopMainWindow(QMainWindow):
             f"实时状态：本地微信只读解码(5200) {'🟢在线' if ok_5200 else '🔴未启动'}   |   {patrol_status}"
         )
 
+    # ── QQ Dual-Source Config & Import Handlers ─────────────────────────────
+
+    def _get_hybrid_config_path(self) -> Path:
+        return self._hybrid_config_path_override or HYBRID_CONFIG_PATH
+
+    @staticmethod
+    def _toggle_secret_field(line_edit: QLineEdit, btn: QPushButton) -> None:
+        show = btn.isChecked()
+        line_edit.setEchoMode(QLineEdit.EchoMode.Normal if show else QLineEdit.EchoMode.Password)
+        btn.setText("隐藏" if show else "显示")
+
+    def _on_hybrid_field_edited(self, *_args: Any) -> None:
+        if self._cfg_syncing:
+            return
+        self._hybrid_cfg_dirty = True
+
+    def _load_hybrid_cfg(self, *, force: bool = False) -> dict[str, Any]:
+        cfg = load_or_create_hybrid_config(config_path=self._get_hybrid_config_path())
+        if self._hybrid_cfg_loaded_once and self._hybrid_cfg_dirty and not force:
+            return cfg
+        self._cfg_syncing = True
+        try:
+            self._wechat_enabled_chk.setChecked(bool(cfg.get("wechat_enabled", True)))
+            self._qq_enabled_chk.setChecked(bool(cfg.get("qq_enabled", True)))
+            mode = str(cfg.get("qq_source_mode") or "auto").strip().lower()
+            idx = self._qq_mode_combo.findData(mode)
+            if idx >= 0:
+                self._qq_mode_combo.setCurrentIndex(idx)
+            self._qq_db_path.setText(str(cfg.get("qq_db_path") or ""))
+            self._qq_db_key.setText(str(cfg.get("qq_db_key") or ""))
+            self._qq_onebot_url.setText(str(cfg.get("qq_onebot_url") or "http://127.0.0.1:3000"))
+            self._qq_onebot_token.setText(str(cfg.get("qq_onebot_token") or ""))
+            self._upd_auto_chk.setChecked(bool(cfg.get("auto_check_updates", True)))
+            self._hybrid_cfg_loaded_once = True
+            self._hybrid_cfg_dirty = False
+        finally:
+            self._cfg_syncing = False
+        return cfg
+
+    def _collect_hybrid_cfg(self) -> dict[str, Any]:
+        base = load_or_create_hybrid_config(config_path=self._get_hybrid_config_path())
+        base.update(
+            {
+                "wechat_enabled": bool(self._wechat_enabled_chk.isChecked()),
+                "qq_enabled": bool(self._qq_enabled_chk.isChecked()),
+                "qq_source_mode": str(self._qq_mode_combo.currentData() or "auto"),
+                "qq_db_path": self._qq_db_path.text().strip(),
+                "qq_db_key": self._qq_db_key.text().strip(),
+                "qq_onebot_url": self._qq_onebot_url.text().strip() or "http://127.0.0.1:3000",
+                "qq_onebot_token": self._qq_onebot_token.text().strip(),
+                "auto_check_updates": bool(self._upd_auto_chk.isChecked()),
+            }
+        )
+        return base
+
+    def _save_hybrid_cfg(self) -> dict[str, Any]:
+        cfg = self._collect_hybrid_cfg()
+        save_hybrid_config(cfg, config_path=self._get_hybrid_config_path())
+        self._hybrid_cfg_dirty = False
+        self._hybrid_cfg_loaded_once = True
+        self._qq_cfg_msg.setText(
+            f"已保存双源配置：微信={'开启' if cfg['wechat_enabled'] else '关闭'}，"
+            f"QQ={'开启' if cfg['qq_enabled'] else '关闭'}（模式={cfg['qq_source_mode']}）。"
+        )
+        return cfg
+
+    def _on_detect_qq_dbs(self) -> None:
+        try:
+            from qq_todo.config import detect_qq_nt_dbs
+
+            found = detect_qq_nt_dbs()
+        except Exception as exc:
+            self._qq_cfg_msg.setText(f"自动检测失败：{exc}")
+            return
+        if not found:
+            self._qq_cfg_msg.setText("未在默认 Documents\\Tencent Files 检测到 QQNT 数据库，可点击「浏览」手动选择。")
+            return
+        best = found[0]
+        self._qq_db_path.setText(str(best.get("path") or ""))
+        kind = "明文 SQLite" if best.get("is_plaintext") else "SQLCipher 加密"
+        size_mb = float(best.get("size_bytes") or 0) / (1024 * 1024)
+        self._qq_cfg_msg.setText(
+            f"检测到 {len(found)} 个 QQNT 数据库，已填入 UIN {best.get('uin', '-')}（{kind} · {size_mb:.1f} MB）。"
+        )
+
+    def _on_browse_qq_db(self) -> None:
+        cur = self._qq_db_path.text().strip()
+        start_dir = str(Path(cur).parent) if cur else str(Path.home() / "Documents")
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择 QQNT 数据库文件 (nt_msg.db / nt_msg_plain.db)",
+            start_dir,
+            "SQLite Database (*.db);;All Files (*.*)",
+        )
+        if path:
+            self._qq_db_path.setText(path)
+            self._qq_cfg_msg.setText(f"已选择 QQ 数据库：{Path(path).name}")
+
+    def _start_test_qq_source(self) -> None:
+        if self._qq_test_thread and self._qq_test_thread.isRunning():
+            return
+        hcfg = self._collect_hybrid_cfg()
+        self._qq_test_btn.setEnabled(False)
+        self._qq_cfg_msg.setText(f"正在检测 QQ 数据源（模式={hcfg['qq_source_mode']}）...")
+        self._qq_test_thread = QQSourceTestWorkerThread(hcfg, parent=self)
+        self._qq_test_thread.finished_result.connect(self._on_qq_test_finished)
+        self._qq_test_thread.start()
+
+    def _on_qq_test_finished(self, res: dict[str, Any]) -> None:
+        self._qq_test_btn.setEnabled(True)
+        msg = str(res.get("message") or res.get("error") or "").strip()
+        if res.get("ok"):
+            self._qq_cfg_msg.setText(f"QQ 数据源连接正常：{msg or '只读校验通过'}")
+        else:
+            self._qq_cfg_msg.setText(f"QQ 数据源检测失败：{msg or '请检查数据库路径/密钥或 OneBot 服务'}")
+
+    def import_qq_store(self, qq_db_path: Path | None = None) -> int:
+        target: Path | None = Path(qq_db_path) if qq_db_path is not None else None
+        if target is None:
+            default_qq = Path.home() / ".qq-todo-studio" / "inbox.db"
+            if default_qq.is_file():
+                target = default_qq
+            else:
+                picked, _ = QFileDialog.getOpenFileName(
+                    self,
+                    "选择旧版 QQ 待办数据库 (inbox.db)",
+                    str(Path.home()),
+                    "SQLite Database (*.db);;All Files (*.*)",
+                )
+                if not picked:
+                    self._qq_cfg_msg.setText("未找到默认 ~/.qq-todo-studio/inbox.db，已取消导入。")
+                    return 0
+                target = Path(picked)
+        if not target.is_file():
+            self._qq_cfg_msg.setText(f"未找到 QQ 待办库文件：{target}")
+            return 0
+        imported = self.store.import_from_qq_store(target)
+        self._qq_cfg_msg.setText(
+            f"已从 {target.name} 成功导入 {imported} 条 QQ 待办（重复项已自动去重）。"
+            if imported > 0
+            else f"已扫描 {target.name}，没有需要新增导入的待办（均已存在或为空）。"
+        )
+        if imported > 0:
+            self.data_changed.emit()
+        return imported
+
+    # ── Built-in GitHub Software Updater Handlers ───────────────────────────
+
+    def _maybe_schedule_startup_update_check(self) -> None:
+        if _is_update_check_suppressed():
+            return
+        try:
+            hcfg = load_or_create_hybrid_config(config_path=self._get_hybrid_config_path())
+            if not hcfg.get("auto_check_updates", True):
+                return
+        except Exception:
+            return
+        QTimer.singleShot(3500, lambda: self.start_check_updates(silent=True))
+
+    def start_check_updates(self, *, silent: bool = False) -> None:
+        if self._update_check_thread and self._update_check_thread.isRunning():
+            return
+        self._upd_check_btn.setEnabled(False)
+        if not silent:
+            self._upd_status_lbl.setText("正在连接 GitHub 检查最新版本...")
+        self._update_check_thread = UpdateCheckWorkerThread(project_root=PROJECT_ROOT, parent=self)
+        self._update_check_thread.finished_result.connect(
+            lambda res, s=silent: self._on_update_check_finished(res, silent=s)
+        )
+        self._update_check_thread.start()
+
+    def show_update_banner(self, info: dict[str, Any]) -> None:
+        latest = str(info.get("latest_version") or "").strip().lstrip("vV")
+        title = str(info.get("release_title") or "").strip()
+        ver_tag = f"v{latest}" if latest else (title or "最新版")
+        self._update_banner_lbl.setText(f"发现新版本 {ver_tag} · 点此一键安全更新（自动保留 .env 与数据库）")
+        self._update_banner.setVisible(True)
+
+    def _on_update_check_finished(self, info: dict[str, Any], *, silent: bool = False) -> None:
+        self._upd_check_btn.setEnabled(True)
+        self._latest_update_info = dict(info) if isinstance(info, dict) else None
+        if not isinstance(info, dict) or not info.get("ok"):
+            err = str((info or {}).get("error") or "无法连接 GitHub").strip()
+            if not silent:
+                self._upd_status_lbl.setText(f"检查更新失败：{err}")
+            return
+
+        cur = str(info.get("current_version") or APP_VERSION).lstrip("vV")
+        lat = str(info.get("latest_version") or cur).lstrip("vV")
+        has_upd = bool(info.get("has_update"))
+        notes = str(info.get("release_notes") or "").strip()
+        if has_upd:
+            self._upd_status_lbl.setText(
+                f"发现新版本 v{lat}（当前 v{cur}）· {str(info.get('release_title') or '').strip()}"
+            )
+            if notes:
+                preview = "\n".join(notes.splitlines()[:5])
+                self._upd_notes_lbl.setText(preview)
+                self._upd_notes_lbl.setVisible(True)
+            else:
+                self._upd_notes_lbl.setVisible(False)
+            self._upd_apply_btn.setEnabled(True)
+            self.show_update_banner(info)
+        else:
+            self._upd_apply_btn.setEnabled(False)
+            self._upd_notes_lbl.setVisible(False)
+            self._update_banner.setVisible(False)
+            if not silent:
+                self._upd_status_lbl.setText(f"当前已是最新版本（v{cur}），无需更新。")
+
+    def _on_update_banner_clicked(self) -> None:
+        self._switch_tab(1)
+        if self._latest_update_info and self._latest_update_info.get("has_update"):
+            self.start_apply_update()
+
+    def start_apply_update(self) -> None:
+        if self._update_apply_thread and self._update_apply_thread.isRunning():
+            return
+        self._upd_apply_btn.setEnabled(False)
+        self._upd_check_btn.setEnabled(False)
+        self._upd_status_lbl.setText("正在执行安全更新（自动备份并保护 .env、数据库与用户配置）...")
+        self._update_apply_thread = UpdateApplyWorkerThread(
+            project_root=PROJECT_ROOT,
+            update_info=self._latest_update_info,
+            parent=self,
+        )
+        self._update_apply_thread.finished_result.connect(self._on_update_apply_finished)
+        self._update_apply_thread.start()
+
+    def _on_update_apply_finished(self, res: dict[str, Any]) -> None:
+        self._upd_check_btn.setEnabled(True)
+        ok = bool(res.get("ok"))
+        msg = str(res.get("message") or ("更新成功，请重启软件生效。" if ok else "更新失败")).strip()
+        if ok:
+            self._upd_status_lbl.setText(f"更新完成：{msg}（重启软件即可体验新版本）")
+            self._upd_apply_btn.setEnabled(False)
+            self._update_banner.setVisible(False)
+        else:
+            self._upd_status_lbl.setText(f"更新未完成：{msg}")
+            if self._latest_update_info and self._latest_update_info.get("has_update"):
+                self._upd_apply_btn.setEnabled(True)
+
+    def _open_release_page(self) -> None:
+        url = str((self._latest_update_info or {}).get("release_url") or f"{REPO_WEB_URL}/releases").strip()
+        QDesktopServices.openUrl(QUrl(url))
+
     def set_patrol_busy(self, busy: bool) -> None:
+        is_hybrid = self._app_mode == "hybrid"
         self._main_patrol_btn.setEnabled(not busy)
         self._side_sync_btn.setEnabled(not busy)
         self._main_rescan_btn.setEnabled(not busy)
         self._ai_run_btn.setEnabled(not busy)
-        self._side_sync_btn.setText("同步中..." if busy else "🔄 立即同步微信")
-        self._main_patrol_btn.setText("微信同步中..." if busy else "⚡ 立即同步微信")
-        self._ai_run_btn.setText("同步中..." if busy else "⚡ 立即同步一次")
+        idle_side = "立即双源同步" if is_hybrid else "立即同步微信"
+        self._side_sync_btn.setText("同步中..." if busy else idle_side)
+        self._main_patrol_btn.setText("双源同步中..." if (busy and is_hybrid) else ("微信同步中..." if busy else idle_side))
+        self._ai_run_btn.setText("同步中..." if busy else "立即同步一次")
 
     def _on_sort_changed(self, idx: int) -> None:
         self._sort_mode = "time" if idx == 0 else "priority"
@@ -2433,6 +3321,17 @@ class DesktopMainWindow(QMainWindow):
     def _set_filter(self, key: str) -> None:
         self._filter = key
         for k, b in self._m_filter_btns.items():
+            b.setProperty("active", k == key)
+            b.style().unpolish(b)
+            b.style().polish(b)
+        self.refresh_view()
+
+    def _set_platform_filter(self, platform: str) -> None:
+        key = str(platform or "all").strip().lower()
+        if key not in self._m_platform_btns:
+            key = "all"
+        self._platform_filter = key
+        for k, b in self._m_platform_btns.items():
             b.setProperty("active", k == key)
             b.style().unpolish(b)
             b.style().polish(b)
@@ -2448,6 +3347,7 @@ class DesktopMainWindow(QMainWindow):
             deadline=self._m_deadline.text().strip(),
             priority=prio_map.get(self._m_prio.currentText(), "normal"),
             source_title="桌面软件添加",
+            source_platform="manual",
             deduplicate=False,
         )
         self._m_title.clear()
@@ -2467,12 +3367,12 @@ class DesktopMainWindow(QMainWindow):
         self.data_changed.emit()
 
     def refresh_view(self) -> None:
-        raw_tasks = self.store.list_tasks(include_done=True)
-        tasks = sort_tasks_with_lead_time(raw_tasks) if self._sort_mode == "time" else raw_tasks
-        todo_cnt = sum(1 for t in tasks if t.status != "done")
-        done_cnt = sum(1 for t in tasks if t.status == "done")
-        high_cnt = sum(1 for t in tasks if t.status != "done" and t.priority == "high")
-        total = len(tasks)
+        raw_all = self.store.list_tasks(include_done=True)
+        all_tasks = sort_tasks_with_lead_time(raw_all) if self._sort_mode == "time" else raw_all
+        todo_cnt = sum(1 for t in all_tasks if t.status != "done")
+        done_cnt = sum(1 for t in all_tasks if t.status == "done")
+        high_cnt = sum(1 for t in all_tasks if t.status != "done" and t.priority == "high")
+        total = len(all_tasks)
         pct = (done_cnt / total * 100.0) if total else 0.0
 
         self._kpi_todo_val.setText(str(todo_cnt))
@@ -2481,8 +3381,35 @@ class DesktopMainWindow(QMainWindow):
         self._main_ring.set_percent(pct)
         self._kpi_ratio_lbl.setText(f"{done_cnt} / {total}")
 
+        if self._filter == "todo":
+            status_bucket = [t for t in all_tasks if t.status != "done"]
+        elif self._filter == "high":
+            status_bucket = [t for t in all_tasks if t.status != "done" and t.priority == "high"]
+        elif self._filter == "done":
+            status_bucket = [t for t in all_tasks if t.status == "done"]
+        else:
+            status_bucket = all_tasks
+
+        plat_counts = {"all": len(status_bucket), "wechat": 0, "qq": 0, "manual": 0}
+        for t in status_bucket:
+            plat = normalize_source_platform(
+                getattr(t, "source_platform", None),
+                source_bundle_id=t.source_bundle_id,
+                source_title=t.source_title,
+            )
+            if plat in plat_counts:
+                plat_counts[plat] += 1
+        for pkey, plabel in PLATFORM_FILTER_OPTIONS:
+            self._m_platform_btns[pkey].setText(f"{plabel} ({plat_counts.get(pkey, 0)})")
+
+        if self._platform_filter != "all":
+            raw_plat = self.store.list_tasks(include_done=True, source_platform=self._platform_filter)
+            plat_tasks = sort_tasks_with_lead_time(raw_plat) if self._sort_mode == "time" else raw_plat
+        else:
+            plat_tasks = all_tasks
+
         kw = self._m_search.text().strip().lower()
-        visible = tasks
+        visible = plat_tasks
         if self._filter == "todo":
             visible = [t for t in visible if t.status != "done"]
         elif self._filter == "high":
@@ -2501,7 +3428,7 @@ class DesktopMainWindow(QMainWindow):
                 w.deleteLater()
 
         if not visible:
-            empty = QLabel("没有匹配的待办事项 ✨")
+            empty = QLabel("没有匹配的待办事项")
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             empty.setObjectName("MutedLabel")
             empty.setStyleSheet("font-size: 14px; padding: 48px 0; background: transparent;")
@@ -2512,10 +3439,14 @@ class DesktopMainWindow(QMainWindow):
                 card.toggled.connect(self._on_toggle)
                 card.deleted.connect(self._on_delete)
                 self._m_list_lay.insertWidget(idx, card)
+        self._m_list_lay.activate()
+        self._m_list_host.adjustSize()
+        self._m_list_host.updateGeometry()
 
-        # Refresh AI config & logs if on AI tab (index 1)
+        # Refresh AI config, QQ hybrid config & logs if on AI tab (index 1)
         if self._stack.currentIndex() == 1:
             cfg = self._load_worker_cfg()
+            self._load_hybrid_cfg()
             self._refresh_service_status(cfg)
 
             while self._logs_lay.count() > 1:
@@ -2546,12 +3477,25 @@ class DesktopMainWindow(QMainWindow):
 class DesktopTodoController:
     """Coordinates DesktopMainWindow, FloatingMiniWidget, FloatingPillWidget, tray & live DB watch."""
 
-    def __init__(self, store: InboxStore | None = None):
+    def __init__(
+        self,
+        store: InboxStore | None = None,
+        *,
+        app_mode: str = "hybrid",
+        worker_config_path: Path | None = None,
+        hybrid_config_path: Path | None = None,
+    ):
         ensure_data_dirs()
+        self.app_mode = _normalize_app_mode(app_mode)
         self.store = store or InboxStore()
-        self.main_window = DesktopMainWindow(self.store)
-        self.floating_widget = FloatingMiniWidget(self.store)
-        self.pill_widget = FloatingPillWidget()
+        self.main_window = DesktopMainWindow(
+            self.store,
+            worker_config_path=worker_config_path,
+            hybrid_config_path=hybrid_config_path,
+            app_mode=self.app_mode,
+        )
+        self.floating_widget = FloatingMiniWidget(self.store, app_mode=self.app_mode)
+        self.pill_widget = FloatingPillWidget(app_mode=self.app_mode)
         self._patrol_thread: PatrolWorkerThread | None = None
         self._last_db_sig: tuple[Any, ...] = ()
 
@@ -2624,7 +3568,8 @@ class DesktopTodoController:
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         tray = QSystemTrayIcon(make_app_icon())
-        tray.setToolTip("微信实时待办 · 桌面软件与浮窗")
+        is_hybrid = self.app_mode == "hybrid"
+        tray.setToolTip("微信 + QQ 待办工作台 · 桌面软件与浮窗" if is_hybrid else "微信实时待办 · 桌面软件与浮窗")
         menu = QMenu()
         a_both = QAction("同时显示软件与小浮窗", menu)
         a_both.triggered.connect(self.show_both)
@@ -2634,9 +3579,9 @@ class DesktopTodoController:
         a_main.triggered.connect(self.show_main)
         a_pill = QAction("缩为边缘悬浮球", menu)
         a_pill.triggered.connect(self.show_pill)
-        a_recenter = QAction("🎯 居中找回软件与浮窗", menu)
+        a_recenter = QAction("居中找回软件与浮窗", menu)
         a_recenter.triggered.connect(self.recenter_windows)
-        a_patrol = QAction("⚡ 立即同步微信待办", menu)
+        a_patrol = QAction("立即同步微信+QQ待办" if is_hybrid else "立即同步微信待办", menu)
         a_patrol.triggered.connect(self.trigger_patrol)
         a_quit = QAction("退出", menu)
         a_quit.triggered.connect(QApplication.quit)
@@ -2743,7 +3688,14 @@ class DesktopTodoController:
             return
         self.floating_widget.set_patrol_busy(True)
         self.main_window.set_patrol_busy(True)
-        t = PatrolWorkerThread(force_refresh=force_refresh, lookback_hours=lookback_hours)
+        t = PatrolWorkerThread(
+            force_refresh=force_refresh,
+            lookback_hours=lookback_hours,
+            app_mode=self.app_mode,
+            store=self.store,
+            worker_config_path=self.main_window._get_worker_config_path(),
+            hybrid_config_path=self.main_window._get_hybrid_config_path(),
+        )
         t.finished_result.connect(self._on_patrol_done)
         self._patrol_thread = t
         t.start()
@@ -2753,25 +3705,39 @@ class DesktopTodoController:
         self.main_window.set_patrol_busy(False)
         self.refresh_all()
         if self.tray is not None:
+            is_hybrid = self.app_mode == "hybrid"
+            title = "微信 + QQ 双源同步" if is_hybrid else "微信待办同步"
             if res.get("ok"):
-                if res.get("skipped"):
+                if res.get("summary"):
+                    msg = str(res["summary"])
+                elif res.get("skipped"):
                     msg = str(res.get("reason") or "自动同步已关闭。")
                 else:
                     added = int(res.get("added_count") or 0)
                     completed = int(res.get("completed_count") or 0)
                     parts = []
                     if added:
-                        parts.append(f"新增 {added} 条微信待办")
+                        parts.append(f"新增 {added} 条待办")
                     if completed:
                         parts.append(f"自动画勾 {completed} 条已完成")
                     msg = "、".join(parts) + "！" if parts else "本轮同步完成，暂无新增或自动画勾待办。"
-                self.tray.showMessage("微信待办同步", msg, make_app_icon(), 3500)
+                self.tray.showMessage(title, msg, make_app_icon(), 3500)
             else:
-                self.tray.showMessage("微信同步提示", str(res.get("error") or "同步失败"), make_app_icon(), 4000)
+                self.tray.showMessage(title, str(res.get("error") or "同步失败"), make_app_icon(), 4000)
+
+
+# Backwards-compatible controller alias
+DesktopAppController = DesktopTodoController
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="desktop-todo-app")
+    parser.add_argument(
+        "--app",
+        choices=["hybrid", "wechat"],
+        default=_normalize_app_mode(),
+        help="应用形态: hybrid(微信+QQ混合待办，默认) / wechat(经典纯微信待办)",
+    )
     parser.add_argument(
         "--mode",
         choices=["both", "widget", "window", "desktop", "pill"],
@@ -2785,12 +3751,12 @@ def main(argv: list[str] | None = None) -> int:
         ensure_background_wechat_service()
 
     app = QApplication.instance() or QApplication(sys.argv)
-    app.setApplicationName("微信实时待办助手")
+    app.setApplicationName("微信 + QQ 待办工作台" if args.app == "hybrid" else "微信实时待办助手")
     app.setQuitOnLastWindowClosed(False)
     saved_theme = str(load_widget_ui_state().get("theme") or "obsidian")
     app.setStyleSheet(build_theme_qss(saved_theme))
 
-    controller = DesktopTodoController()
+    controller = DesktopTodoController(app_mode=args.app)
     if args.mode == "widget":
         controller.show_floating()
     elif args.mode in ("window", "desktop"):

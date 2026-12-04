@@ -29,6 +29,39 @@ class TaskItem:
     fingerprint: str
     created_at: str
     completed_at: str
+    source_platform: str = "wechat"  # wechat | qq | manual
+
+
+_MANUAL_SOURCE_TITLES = frozenset(
+    {"", "手动新建", "手动添加", "桌面软件添加", "桌面小浮窗", "桌面工作台"}
+)
+
+
+def normalize_source_platform(
+    source_platform: str | None = None,
+    *,
+    source_bundle_id: str = "",
+    source_title: str = "",
+) -> str:
+    """Normalize or infer a task's source platform (`wechat` | `qq` | `manual`)."""
+    raw = str(source_platform or "").strip().lower()
+    if raw:
+        if raw in ("qq", "qq_local_db", "qq_onebot", "qq_group"):
+            return "qq"
+        if raw in ("manual", "local", "user"):
+            return "manual"
+        if raw in ("wechat", "wx", "weixin"):
+            return "wechat"
+        return raw
+
+    bid = str(source_bundle_id or "").strip().lower()
+    stitle = str(source_title or "").strip()
+    stitle_low = stitle.lower()
+    if bid.startswith("qq:") or stitle_low.startswith("qq"):
+        return "qq"
+    if bid == "manual" or stitle in _MANUAL_SOURCE_TITLES:
+        return "manual"
+    return "wechat"
 
 
 @dataclass
@@ -131,6 +164,7 @@ class InboxStore:
                     status TEXT NOT NULL DEFAULT 'todo',
                     source_bundle_id TEXT NOT NULL DEFAULT '',
                     source_title TEXT NOT NULL DEFAULT '',
+                    source_platform TEXT NOT NULL DEFAULT 'wechat',
                     fingerprint TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     completed_at TEXT NOT NULL DEFAULT ''
@@ -151,6 +185,38 @@ class InboxStore:
                 CREATE INDEX IF NOT EXISTS idx_tasks_fp ON tasks(fingerprint);
                 CREATE INDEX IF NOT EXISTS idx_sync_logs_time ON sync_logs(id DESC);
                 """
+            )
+
+            # Safe idempotent migration for legacy databases missing `source_platform`
+            cols = {
+                str(r["name"]).lower()
+                for r in conn.execute("PRAGMA table_info(tasks)").fetchall()
+            }
+            if "source_platform" not in cols:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN source_platform TEXT NOT NULL DEFAULT 'wechat'"
+                )
+                conn.execute(
+                    """
+                    UPDATE tasks
+                    SET source_platform = 'qq'
+                    WHERE lower(source_bundle_id) LIKE 'qq:%'
+                       OR lower(source_title) LIKE 'qq%'
+                    """
+                )
+                conn.execute(
+                    """
+                    UPDATE tasks
+                    SET source_platform = 'manual'
+                    WHERE source_platform = 'wechat'
+                      AND (
+                          lower(source_bundle_id) = 'manual'
+                          OR source_title IN ('', '手动新建', '手动添加', '桌面软件添加', '桌面小浮窗', '桌面工作台')
+                      )
+                    """
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tasks_platform ON tasks(source_platform, status, id DESC)"
             )
 
     def save_bundle(self, bundle: ParsedBundle, queued_for_merge: bool = False) -> None:
@@ -349,6 +415,13 @@ class InboxStore:
     # ── Tasks & Hourly Sync Logs ────────────────────────────────────────────
 
     def _row_to_task(self, r: sqlite3.Row) -> TaskItem:
+        keys = set(r.keys())
+        raw_platform = r["source_platform"] if "source_platform" in keys else None
+        platform = normalize_source_platform(
+            raw_platform,
+            source_bundle_id=r["source_bundle_id"],
+            source_title=r["source_title"],
+        )
         return TaskItem(
             id=int(r["id"]),
             title=r["title"],
@@ -362,6 +435,7 @@ class InboxStore:
             fingerprint=r["fingerprint"],
             created_at=r["created_at"],
             completed_at=r["completed_at"],
+            source_platform=platform,
         )
 
     def add_task(
@@ -374,12 +448,18 @@ class InboxStore:
         priority: str = "normal",
         source_bundle_id: str = "",
         source_title: str = "",
+        source_platform: str | None = None,
         deduplicate: bool = True,
     ) -> tuple[TaskItem, bool]:
         clean_title = " ".join(title.strip().split())[:120]
         if not clean_title:
             raise ValueError("Task title cannot be empty")
         prio = priority if priority in ("high", "normal", "low") else "normal"
+        platform = normalize_source_platform(
+            source_platform,
+            source_bundle_id=source_bundle_id,
+            source_title=source_title,
+        )
         fp = task_fingerprint(clean_title)
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -403,8 +483,9 @@ class InboxStore:
                 """
                 INSERT INTO tasks (
                     title, detail, owner, deadline, priority, status,
-                    source_bundle_id, source_title, fingerprint, created_at, completed_at
-                ) VALUES (?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?, '')
+                    source_bundle_id, source_title, source_platform,
+                    fingerprint, created_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?, '')
                 """,
                 (
                     clean_title,
@@ -414,6 +495,7 @@ class InboxStore:
                     prio,
                     source_bundle_id,
                     source_title[:80],
+                    platform,
                     fp,
                     now,
                 ),
@@ -421,40 +503,143 @@ class InboxStore:
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (cur.lastrowid,)).fetchone()
             return self._row_to_task(row), True
 
-    def list_tasks(self, include_done: bool = True, include_archived: bool = False) -> list[TaskItem]:
-        with self._connect() as conn:
+    def list_tasks(
+        self,
+        include_done: bool = True,
+        include_archived: bool = False,
+        status: str | None = None,
+        source_platform: str | None = None,
+    ) -> list[TaskItem]:
+        clauses: list[str] = []
+        params: list[Any] = []
+
+        if status is not None and str(status).strip() != "":
+            st = str(status).strip().lower()
+            if st != "all":
+                clauses.append("status = ?")
+                params.append(st)
+        else:
             if include_done and include_archived:
-                rows = conn.execute(
-                    """
-                    SELECT * FROM tasks
-                    ORDER BY
-                        CASE status WHEN 'todo' THEN 0 WHEN 'done' THEN 1 ELSE 2 END ASC,
-                        CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END ASC,
-                        id DESC
-                    """
-                ).fetchall()
+                pass
             elif include_done:
+                clauses.append("status IN ('todo', 'done')")
+            else:
+                clauses.append("status = 'todo'")
+
+        sp_raw = str(source_platform or "").strip().lower()
+        if sp_raw and sp_raw != "all":
+            sp = normalize_source_platform(sp_raw)
+            clauses.append("source_platform = ?")
+            params.append(sp)
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"""
+            SELECT * FROM tasks
+            {where_sql}
+            ORDER BY
+                CASE status WHEN 'todo' THEN 0 WHEN 'done' THEN 1 ELSE 2 END ASC,
+                CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END ASC,
+                id DESC
+        """
+        with self._connect() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+            return [self._row_to_task(r) for r in rows]
+
+    def count_tasks_by_platform(self, status: str = "todo") -> dict[str, int]:
+        """Return task counts broken down by platform (`all`, `wechat`, `qq`, `manual`)."""
+        counts = {"all": 0, "wechat": 0, "qq": 0, "manual": 0}
+        st = str(status or "").strip().lower()
+        with self._connect() as conn:
+            if st and st != "all":
                 rows = conn.execute(
-                    """
-                    SELECT * FROM tasks
-                    WHERE status IN ('todo', 'done')
-                    ORDER BY
-                        CASE status WHEN 'todo' THEN 0 ELSE 1 END ASC,
-                        CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END ASC,
-                        id DESC
-                    """
+                    "SELECT source_platform, COUNT(*) AS cnt FROM tasks WHERE status = ? GROUP BY source_platform",
+                    (st,),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    """
-                    SELECT * FROM tasks
-                    WHERE status = 'todo'
-                    ORDER BY
-                        CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END ASC,
-                        id DESC
-                    """
+                    "SELECT source_platform, COUNT(*) AS cnt FROM tasks WHERE status IN ('todo', 'done') GROUP BY source_platform"
                 ).fetchall()
-            return [self._row_to_task(r) for r in rows]
+        for r in rows:
+            plat = normalize_source_platform(str(r["source_platform"] or "wechat"))
+            cnt = int(r["cnt"] or 0)
+            counts["all"] += cnt
+            if plat in counts:
+                counts[plat] += cnt
+            else:
+                counts[plat] = cnt
+        return counts
+
+    def import_from_qq_store(self, qq_db_path: Path) -> int:
+        """Import tasks from a standalone `qq_todo` SQLite DB, deduplicating via fingerprint."""
+        src_path = Path(qq_db_path)
+        if not src_path.is_file():
+            return 0
+
+        try:
+            src_conn = sqlite3.connect(f"file:{src_path.resolve()}?mode=ro", uri=True, timeout=10)
+        except sqlite3.Error:
+            src_conn = sqlite3.connect(str(src_path), timeout=10)
+        src_conn.row_factory = sqlite3.Row
+        try:
+            tbl = src_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tasks'"
+            ).fetchone()
+            if tbl is None:
+                return 0
+            rows = src_conn.execute("SELECT * FROM tasks ORDER BY id ASC").fetchall()
+        finally:
+            src_conn.close()
+
+        imported = 0
+        for row in rows:
+            keys = set(row.keys())
+            title = str(row["title"] or "").strip() if "title" in keys else ""
+            if not title:
+                continue
+            detail = str(row["detail"] or "").strip() if "detail" in keys else ""
+            raw_prio = str(row["priority"] or "normal").strip().lower() if "priority" in keys else "normal"
+            prio = "high" if raw_prio in ("high", "urgent", "p0", "p1") else (
+                "low" if raw_prio in ("low", "p3") else "normal"
+            )
+            deadline = ""
+            if "due_text" in keys and row["due_text"]:
+                deadline = str(row["due_text"]).strip()
+            elif "deadline" in keys and row["deadline"]:
+                deadline = str(row["deadline"]).strip()
+
+            source_type = str(row["source_type"] or "qq_local_db").strip().lower() if "source_type" in keys else "qq_local_db"
+            source_chat = str(row["source_chat"] or "").strip() if "source_chat" in keys else ""
+            raw_status = str(row["status"] or "pending").strip().lower() if "status" in keys else "pending"
+            row_id = row["id"] if "id" in keys else ""
+
+            if source_type == "manual":
+                platform = "manual"
+                bundle_id = "manual"
+                src_title = source_chat or "手动新建"
+            else:
+                platform = "qq"
+                bundle_id = f"qq:import:{row_id}"
+                if source_chat:
+                    src_title = source_chat if source_chat.lower().startswith("qq") else f"QQ · {source_chat}"
+                else:
+                    src_title = "QQ 群通知"
+
+            task, created = self.add_task(
+                title=title,
+                detail=detail,
+                owner="我",
+                deadline=deadline,
+                priority=prio,
+                source_bundle_id=bundle_id,
+                source_title=src_title,
+                source_platform=platform,
+                deduplicate=True,
+            )
+            if created:
+                if raw_status == "done":
+                    self.toggle_task(task.id, True)
+                imported += 1
+        return imported
 
     def toggle_task(self, task_id: int, done: bool) -> None:
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S") if done else ""

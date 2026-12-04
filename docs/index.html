@@ -3,27 +3,30 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>WeChat Agent Bridge v2.0 — 微信待办助手 · 官方宣传视频</title>
-  <meta name="description" content="微信群再多，也不怕漏事。100% 本地开源 Windows 微信实时待办工作台，支持本地只读解码、DeepSeek/本地模型自由切换、4套主题皮肤、置顶小浮窗与模块化 DIY。" />
+  <title>WeChat + QQ Agent Bridge v3.0 — 微信 + QQ 混合待办助手 · 官方宣传视频</title>
+  <meta name="description" content="微信群 + QQ 群再多，也不怕漏事。100% 本地开源 Windows 微信 + QQ 双源待办工作台，单仓三形态自由切换、纯本地只读不登账号、5 套同步皮肤、内置 GitHub 一键检测与安全更新。" />
   <style>
     :root {
-      --bg: #070b10;
-      --surface: rgba(16, 23, 32, 0.86);
-      --border: rgba(255, 255, 255, 0.10);
-      --border-hi: rgba(16, 185, 129, 0.45);
+      --bg: #060a12;
+      --surface: rgba(15, 23, 36, 0.86);
+      --surface-hi: rgba(20, 32, 48, 0.94);
+      --border: rgba(255, 255, 255, 0.11);
+      --border-hi: rgba(16, 185, 129, 0.48);
+      --border-qq: rgba(56, 189, 248, 0.45);
       --text: #f1f5f9;
       --muted: #94a3b8;
       --accent: #10b981;
       --accent-2: #34d399;
-      --cyan: #38bdf8;
+      --qq: #38bdf8;
+      --qq-deep: #0284c7;
     }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
       padding: 0;
       background:
-        radial-gradient(1200px 640px at 50% -10%, rgba(16, 185, 129, 0.16), transparent 62%),
-        radial-gradient(900px 500px at 85% 20%, rgba(56, 189, 248, 0.10), transparent 60%),
+        radial-gradient(1100px 620px at 18% -10%, rgba(16, 185, 129, 0.16), transparent 60%),
+        radial-gradient(1000px 580px at 88% 0%, rgba(56, 189, 248, 0.16), transparent 60%),
         var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -31,32 +34,52 @@
       min-height: 100vh;
     }
     .wrap {
-      max-width: 1120px;
+      max-width: 1140px;
       margin: 0 auto;
       padding: 32px 20px 64px;
     }
-    header {
+    .hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 290px;
+      gap: 20px;
+      align-items: stretch;
+      margin-bottom: 24px;
+    }
+    @media (max-width: 860px) {
+      .hero {
+        grid-template-columns: 1fr;
+      }
+    }
+    .hero-main {
       display: flex;
-      flex-wrap: wrap;
-      align-items: center;
+      flex-direction: column;
       justify-content: space-between;
       gap: 16px;
-      margin-bottom: 24px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 22px 24px;
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
     }
     .brand {
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 8px;
     }
     .eyebrow {
       display: inline-flex;
       align-items: center;
       gap: 8px;
       font-size: 12px;
-      font-weight: 600;
-      letter-spacing: 0.08em;
+      font-weight: 700;
+      letter-spacing: 0.06em;
       text-transform: uppercase;
       color: var(--accent-2);
+    }
+    .dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
     }
     .dot {
       width: 8px;
@@ -65,18 +88,45 @@
       background: var(--accent);
       box-shadow: 0 0 10px var(--accent);
     }
+    .dot.qq {
+      background: var(--qq);
+      box-shadow: 0 0 10px var(--qq);
+    }
     h1 {
       margin: 0;
-      font-size: clamp(22px, 3.2vw, 34px);
+      font-size: clamp(24px, 3.2vw, 36px);
       font-weight: 800;
       letter-spacing: -0.02em;
       line-height: 1.2;
+    }
+    h1 .grad {
+      background: linear-gradient(90deg, #34d399, #38bdf8);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
     }
     .subtitle {
       margin: 0;
       color: var(--muted);
       font-size: 14px;
+      line-height: 1.65;
     }
+    .pill-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .tag {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 11px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.04);
+      color: #cbd5e1;
+    }
+    .tag.em { border-color: rgba(16, 185, 129, 0.38); color: #6ee7b7; background: rgba(16, 185, 129, 0.10); }
+    .tag.qq { border-color: rgba(56, 189, 248, 0.38); color: #7dd3fc; background: rgba(56, 189, 248, 0.10); }
     .actions {
       display: flex;
       flex-wrap: wrap;
@@ -89,7 +139,7 @@
       padding: 10px 16px;
       border-radius: 999px;
       border: 1px solid var(--border);
-      background: var(--surface);
+      background: rgba(12, 19, 30, 0.9);
       color: var(--text);
       text-decoration: none;
       font-size: 13px;
@@ -100,15 +150,50 @@
     .btn:hover {
       transform: translateY(-1px);
       border-color: var(--border-hi);
-      background: rgba(20, 32, 44, 0.96);
+      background: var(--surface-hi);
     }
     .btn.primary {
-      background: linear-gradient(135deg, #10b981, #059669);
-      border-color: rgba(52, 211, 153, 0.6);
-      color: #03150e;
+      background: linear-gradient(135deg, #10b981, #0ea5e9);
+      border-color: rgba(125, 211, 252, 0.55);
+      color: #031518;
+      font-weight: 700;
     }
     .btn.primary:hover {
-      background: linear-gradient(135deg, #34d399, #10b981);
+      background: linear-gradient(135deg, #34d399, #38bdf8);
+    }
+    .qq-hero-card {
+      background: linear-gradient(160deg, rgba(14, 165, 233, 0.14), rgba(15, 23, 36, 0.92) 55%);
+      border: 1px solid var(--border-qq);
+      border-radius: 20px;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 10px;
+      box-shadow: 0 18px 50px rgba(2, 132, 199, 0.16);
+    }
+    .qq-hero-badge {
+      font-size: 13px;
+      font-weight: 700;
+      color: #7dd3fc;
+      letter-spacing: 0.01em;
+    }
+    .qq-hero-card img {
+      width: 152px;
+      height: auto;
+      border-radius: 12px;
+      display: block;
+      background: #fff;
+      padding: 4px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+    .qq-hero-desc {
+      margin: 0;
+      font-size: 12px;
+      line-height: 1.5;
+      color: #cbd5e1;
     }
     .stage {
       position: relative;
@@ -118,7 +203,7 @@
       border: 1px solid rgba(255, 255, 255, 0.14);
       box-shadow:
         0 28px 90px rgba(0, 0, 0, 0.65),
-        0 0 0 1px rgba(16, 185, 129, 0.12);
+        0 0 0 1px rgba(56, 189, 248, 0.14);
       aspect-ratio: 16 / 9;
     }
     video {
@@ -136,7 +221,7 @@
       align-items: center;
       justify-content: center;
       gap: 14px;
-      background: radial-gradient(circle at center, rgba(7, 11, 16, 0.25), rgba(7, 11, 16, 0.62));
+      background: radial-gradient(circle at center, rgba(6, 10, 18, 0.22), rgba(6, 10, 18, 0.62));
       border: 0;
       cursor: pointer;
       color: #fff;
@@ -152,8 +237,8 @@
       border-radius: 50%;
       display: grid;
       place-items: center;
-      background: rgba(16, 185, 129, 0.92);
-      box-shadow: 0 0 42px rgba(16, 185, 129, 0.65), 0 10px 30px rgba(0, 0, 0, 0.45);
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.94), rgba(14, 165, 233, 0.94));
+      box-shadow: 0 0 42px rgba(56, 189, 248, 0.55), 0 10px 30px rgba(0, 0, 0, 0.45);
       transition: transform 0.2s ease;
     }
     .play-overlay:hover .play-circle {
@@ -165,14 +250,14 @@
       margin-left: 6px;
       border-style: solid;
       border-width: 16px 0 16px 26px;
-      border-color: transparent transparent transparent #03150e;
+      border-color: transparent transparent transparent #031518;
     }
     .play-caption {
       font-size: 14px;
       font-weight: 600;
       padding: 6px 14px;
       border-radius: 999px;
-      background: rgba(7, 11, 16, 0.72);
+      background: rgba(6, 10, 18, 0.76);
       border: 1px solid rgba(255, 255, 255, 0.18);
       backdrop-filter: blur(8px);
     }
@@ -199,13 +284,13 @@
       background: rgba(16, 185, 129, 0.14);
     }
     .chip span {
-      color: var(--accent-2);
+      color: var(--qq);
       margin-right: 6px;
       font-variant-numeric: tabular-nums;
     }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
       gap: 14px;
       margin-top: 26px;
     }
@@ -213,18 +298,42 @@
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 16px;
-      padding: 16px 18px;
+      padding: 18px 20px;
     }
     .card h3 {
-      margin: 0 0 6px;
+      margin: 0 0 8px;
       font-size: 15px;
       color: var(--text);
     }
     .card p {
       margin: 0;
       font-size: 13px;
-      line-height: 1.6;
+      line-height: 1.65;
       color: var(--muted);
+    }
+    .preview-section {
+      margin-top: 28px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 20px;
+      text-align: center;
+    }
+    .preview-section h2 {
+      margin: 0 0 6px;
+      font-size: 18px;
+    }
+    .preview-section p {
+      margin: 0 0 16px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .preview-section img {
+      max-width: 100%;
+      height: auto;
+      border-radius: 14px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
     }
     .qr-section {
       margin-top: 34px;
@@ -254,6 +363,9 @@
       padding: 14px;
       width: 224px;
     }
+    .qr-card.qq-accent {
+      border-color: var(--border-qq);
+    }
     .qr-card img {
       width: 196px;
       height: auto;
@@ -281,68 +393,98 @@
 </head>
 <body>
   <main class="wrap">
-    <header>
-      <div class="brand">
-        <div class="eyebrow"><span class="dot"></span>大一学生开源 · WeChat Agent Bridge v2.0 (40s · 1080p60)</div>
-        <h1>微信群再多，也不怕漏事</h1>
-        <p class="subtitle">本地只读解码不涉账号 · 本地模型 / DeepSeek API · 4 套皮肤与置顶浮窗 · MIT 开源自由 DIY</p>
+    <section class="hero">
+      <div class="hero-main">
+        <div class="brand">
+          <div class="eyebrow">
+            <span class="dots"><span class="dot"></span><span class="dot qq"></span></span>
+            大一学生开源 · WeChat + QQ Agent Bridge v3.0 (40s · 1080p60)
+          </div>
+          <h1><span class="grad">微信 + QQ</span> 混合待办，一个桌面全搞定</h1>
+          <p class="subtitle">
+            单仓三形态任选（混合 / 纯微信 / 纯 QQ）· 纯本地只读不登账号 · 5 套同步皮肤与置顶浮窗 · 内置 GitHub 一键检测与安全更新
+          </p>
+        </div>
+        <div class="pill-tags">
+          <span class="tag em">微信 4.x 本地只读</span>
+          <span class="tag qq">QQ nt_msg.db / 只读 OneBot</span>
+          <span class="tag">5 套同步皮肤</span>
+          <span class="tag">GitHub 一键安全更新</span>
+          <span class="tag">MIT 开源自由 DIY</span>
+        </div>
+        <div class="actions">
+          <a class="btn primary" href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.0.0" target="_blank" rel="noopener">下载 v3.0.0 Release</a>
+          <a class="btn" href="https://github.com/shisisishi/wechat-agent-bridge" target="_blank" rel="noopener">GitHub 开源仓库</a>
+          <a class="btn" href="assets/promo_v3_40s_1080p60.mp4" download="wechat_qq_todo_v3_40s_1080p60.mp4">下载 40s 高清视频</a>
+        </div>
       </div>
-      <div class="actions">
-        <a class="btn primary" href="https://github.com/shisisishi/wechat-agent-bridge" target="_blank" rel="noopener">GitHub 开源仓库</a>
-        <a class="btn" href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v2.0.0" target="_blank" rel="noopener">下载 v2.0.0</a>
-        <a class="btn" href="assets/promo_v5_40s_1080p60.mp4" download="wechat_todo_promo_v5_40s_1080p60.mp4">下载宣传视频</a>
-      </div>
-    </header>
 
-    <section class="stage" aria-label="v2.0 官方宣传视频播放器">
+      <aside class="qq-hero-card" aria-label="加入 QQ 交流群">
+        <div class="qq-hero-badge">🐧 加入 QQ 交流群（Wechat-agent-bridge）</div>
+        <img src="assets/qq_group_qr.jpg" alt="QQ 交流群 Wechat-agent-bridge 二维码" />
+        <p class="qq-hero-desc">欢迎扫码进群交流安装配置、反馈 Bug、分享 DIY 皮肤或一起提新需求！</p>
+      </aside>
+    </section>
+
+    <section class="stage" aria-label="v3.0 官方宣传视频播放器">
       <video
         id="promoVideo"
-        src="assets/promo_v5_40s_1080p60.mp4"
-        poster="assets/v2_desktop_preview.png"
+        src="assets/promo_v3_40s_1080p60.mp4"
+        poster="assets/promo_v3_cover_16x9.png"
         controls
         playsinline
         preload="metadata"
       >
-        你的浏览器暂不支持 HTML5 视频播放，请点击上方“下载宣传视频”直接观看。
+        你的浏览器暂不支持 HTML5 视频播放，请点击上方“下载 40s 高清视频”直接观看。
       </video>
-      <button id="playOverlay" class="play-overlay" type="button" aria-label="点击播放 40 秒高清宣传视频">
+      <button id="playOverlay" class="play-overlay" type="button" aria-label="点击播放 v3.0 40 秒高清宣传视频">
         <span class="play-circle"><span class="play-tri"></span></span>
-        <span class="play-caption">点击播放 · 40s 1080p60 有声宣传片</span>
+        <span class="play-caption">点击播放 · v3.0 微信 + QQ 合体 40s 1080p60 有声宣传片</span>
       </button>
     </section>
 
     <nav class="chapters" aria-label="视频章节快速跳转">
-      <button class="chip active" type="button" data-time="0"><span>00:00</span>群聊刷屏痛点</button>
-      <button class="chip" type="button" data-time="4.2"><span>00:04</span>本地只读解码 &amp; AI 引擎</button>
-      <button class="chip" type="button" data-time="11.2"><span>00:11</span>快速新建与三连画勾</button>
-      <button class="chip" type="button" data-time="18.0"><span>00:18</span>4 套皮肤 + 置顶浮窗</button>
-      <button class="chip" type="button" data-time="25.6"><span>00:26</span>模块化自由 DIY</button>
-      <button class="chip" type="button" data-time="33.6"><span>00:34</span>MIT 开源主页</button>
+      <button class="chip active" type="button" data-time="0"><span>00:00</span>微信+QQ 双群痛点</button>
+      <button class="chip" type="button" data-time="4.2"><span>00:04</span>双源本地只读 &amp; AI</button>
+      <button class="chip" type="button" data-time="11.2"><span>00:11</span>混合待办工作台</button>
+      <button class="chip" type="button" data-time="18.0"><span>00:18</span>5 套皮肤 + 置顶浮窗</button>
+      <button class="chip" type="button" data-time="25.6"><span>00:26</span>三形态 &amp; 一键更新</button>
+      <button class="chip" type="button" data-time="33.6"><span>00:34</span>MIT 开源 v3.0</button>
     </nav>
 
     <section class="grid">
       <div class="card">
-        <h3>本地只读解码 · 不涉账号</h3>
-        <p>自动定位本机微信 4.x 数据库只读解码，免登账号、免导历史，聊天记录不出电脑。</p>
+        <h3>微信 + QQ 混合待办</h3>
+        <p>单仓集成混合模式、纯微信模式、独立 QQ 模式，按来源一键筛选，课程群作业与通知统一归档。</p>
       </div>
       <div class="card">
-        <h3>本地模型 / DeepSeek 自由切换</h3>
-        <p>支持本机 Ollama / LM Studio 离线推理与 DeepSeek 官方 API，一键测连并自动提炼待办。</p>
+        <h3>纯本地只读 · 不登账号</h3>
+        <p>微信 4.x 本地只读解码 + QQ 零 C 编译器纯 Python SQLCipher 4 解码（或只读 OneBot 11），聊天记录不出电脑。</p>
       </div>
       <div class="card">
-        <h3>4 套皮肤 + 置顶浮窗</h3>
-        <p>黑曜翡翠、瓷白晨雾、极光赛博、暖纸自习全局同步换肤，桌面端、浮窗与悬浮球无缝联动。</p>
+        <h3>5 套同步皮肤 + 置顶浮窗</h3>
+        <p>黑曜翡翠、瓷白晨雾、极光赛博、暖纸自习、企鹅星蓝全局联动换肤，工作台、小浮窗与悬浮球无缝切换。</p>
       </div>
       <div class="card">
-        <h3>模块化开源 · 欢迎 DIY</h3>
-        <p>极简双标签聚焦待办核心，代码高度解耦，按需接入 MCP、通知提醒或自己的自动化工作流。</p>
+        <h3>内置 GitHub 一键检测与安全更新</h3>
+        <p>启动静默提醒新版，同时兼容 Git Clone 与 Release ZIP 用户，SHA-256 校验并自动保留 .env、数据库与个人配置。</p>
       </div>
+    </section>
+
+    <section class="preview-section">
+      <h2>v3.0 微信 + QQ 混合待办桌面实拍</h2>
+      <p>实时统计完成率圆环、来源徽章一眼区分微信/QQ 通知、支持提前预警与本地/DeepSeek 双引擎 AI 提炼</p>
+      <img src="assets/v3_hybrid_preview.png" alt="WeChat + QQ Agent Bridge v3.0 混合待办桌面工作台预览" />
     </section>
 
     <section class="qr-section">
       <h2>交流与支持</h2>
-      <p>欢迎扫码加微信交流 DIY 玩法，或请作者喝杯咖啡</p>
+      <p>欢迎进 QQ 群交流安装与 DIY 玩法，也可以扫码加作者微信或请我喝杯咖啡</p>
       <div class="qr-row">
+        <div class="qr-card qq-accent">
+          <img src="assets/qq_group_qr.jpg" alt="QQ 交流群二维码" />
+          <div>🐧 QQ 交流群（推荐）</div>
+        </div>
         <div class="qr-card">
           <img src="assets/wechat_qr.png" alt="微信交流二维码" />
           <div>微信交流</div>

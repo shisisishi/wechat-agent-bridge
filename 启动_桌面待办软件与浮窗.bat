@@ -4,7 +4,7 @@ cd /d "%~dp0"
 powershell -NoProfile -WindowStyle Hidden -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'wechat-agent-bridge.*(run\.py|launch_desktop\.pyw|desktop_todo_app)' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
 where pythonw >nul 2>&1
 if %errorlevel%==0 (
-    start "" pythonw "%~dp0run.py" --mode both
+    start "" pythonw "%~dp0run.py" --app hybrid --mode both
 ) else (
-    start "" python "%~dp0run.py" --mode both
+    start "" python "%~dp0run.py" --app hybrid --mode both
 )

@@ -417,10 +417,13 @@ class DesktopTodoAppTests(unittest.TestCase):
                 for b in win._nav_btns:
                     self.assertFalse(b.isHidden())
 
-                # Pure sidebar sync button and 4-skin theme selector must be visible & functional
+                # Pure sidebar sync button and 5-skin theme selector must be visible & functional
                 self.assertFalse(win._side_sync_btn.isHidden())
-                self.assertEqual(win._theme_combo.count(), 4)
-                self.assertEqual([tid for tid, _ in THEME_OPTIONS], ["obsidian", "porcelain", "aurora", "warm_paper"])
+                self.assertEqual(win._theme_combo.count(), 5)
+                self.assertEqual(
+                    [tid for tid, _ in THEME_OPTIONS],
+                    ["obsidian", "porcelain", "aurora", "warm_paper", "qq_midnight"],
+                )
 
                 for tid, _label in THEME_OPTIONS:
                     win.set_theme(tid)
@@ -741,6 +744,405 @@ class DesktopTodoAppTests(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_v3_hybrid_and_wechat_profiles_and_platform_filtering(self) -> None:
+        from bridge.desktop_todo_app import DesktopAppController
+
+        self.assertIs(DesktopAppController, DesktopTodoController)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = InboxStore(db_path=Path(tmp) / "inbox.db")
+            store.add_task(
+                title="提交线性代数第五章作业",
+                detail="学委群通知周四晚8点前交PDF",
+                deadline="明天 20:00",
+                priority="high",
+                source_title="线代课程通知群",
+                source_platform="wechat",
+            )
+            store.add_task(
+                title="填写暑期社会实践申报表",
+                detail="QQ 班级群文件已上传模板",
+                deadline="后天 18:00",
+                priority="normal",
+                source_title="QQ · 自动化2605班群",
+                source_platform="qq",
+            )
+            store.add_task(
+                title="去图书馆借阅控制系统教材",
+                deadline="本周五",
+                priority="normal",
+                source_title="手动新建",
+                source_platform="manual",
+            )
+
+            # Hybrid profile check
+            ctrl = DesktopAppController(store=store, app_mode="hybrid")
+            try:
+                win = ctrl.main_window
+                flt = ctrl.floating_widget
+                pill = ctrl.pill_widget
+
+                self.assertIn("微信 + QQ 待办工作台", win.windowTitle())
+                self.assertEqual(flt._title_lbl.text(), "微信 + QQ 待办")
+                self.assertIn("微信+QQ待办 · 3", pill._label.text())
+                self.assertGreaterEqual(win.minimumWidth(), 1090)
+                self.assertGreaterEqual(win.minimumHeight(), 660)
+                self.assertGreaterEqual(flt.minimumWidth(), 430)
+
+                win.resize(win.minimumWidth(), win.minimumHeight())
+                flt.resize(flt.minimumWidth(), 620)
+                win.show()
+                flt.show()
+                self.app.processEvents()
+
+                # Source platform pill counts
+                self.assertEqual(win._m_platform_btns["all"].text(), "全部 (3)")
+                self.assertEqual(win._m_platform_btns["wechat"].text(), "微信 (1)")
+                self.assertEqual(win._m_platform_btns["qq"].text(), "QQ (1)")
+                self.assertEqual(win._m_platform_btns["manual"].text(), "手动 (1)")
+                self.assertEqual(flt._platform_btns["qq"].text(), "QQ (1)")
+
+                # Filter each platform cleanly in both MainWindow and FloatingMiniWidget
+                for plat, expected_badge in (("wechat", "微信 · 线代"), ("qq", "QQ · 自动化"), ("manual", "手动")):
+                    win._set_platform_filter(plat)
+                    flt._set_platform_filter(plat)
+                    self.app.processEvents()
+
+                    m_cards = [
+                        win._m_list_lay.itemAt(i).widget()
+                        for i in range(win._m_list_lay.count() - 1)
+                        if isinstance(win._m_list_lay.itemAt(i).widget(), TaskCardWidget)
+                    ]
+                    f_cards = [
+                        flt._list_lay.itemAt(i).widget()
+                        for i in range(flt._list_lay.count() - 1)
+                        if isinstance(flt._list_lay.itemAt(i).widget(), TaskCardWidget)
+                    ]
+                    self.assertEqual(len(m_cards), 1)
+                    self.assertEqual(len(f_cards), 1)
+                    self.assertEqual(m_cards[0].source_platform, plat)
+                    self.assertIn(expected_badge, m_cards[0]._source_badge_lbl.text())
+                    self.assertIn(expected_badge, f_cards[0]._source_badge_lbl.text())
+
+                # Reset to all & check zero horizontal overlap on platform filter buttons & cards
+                win._set_platform_filter("all")
+                flt._set_platform_filter("all")
+                self.app.processEvents()
+
+                for btn_map in (win._m_platform_btns, flt._platform_btns):
+                    ordered = [btn_map[k].geometry() for k in ("all", "wechat", "qq", "manual")]
+                    for a, b in zip(ordered, ordered[1:]):
+                        self.assertLessEqual(a.right(), b.left(), f"Platform filter buttons overlap: {a} vs {b}")
+
+                flt_vp = flt._scroll.viewport().width()
+                for i in range(flt._list_lay.count() - 1):
+                    w = flt._list_lay.itemAt(i).widget()
+                    if isinstance(w, TaskCardWidget):
+                        self.assertLessEqual(w.minimumSizeHint().width(), flt_vp)
+
+                # Test 5th skin qq_midnight across all 3 views
+                win.set_theme("qq_midnight")
+                self.assertEqual(win.current_theme(), "qq_midnight")
+                self.assertEqual(flt._theme_id, "qq_midnight")
+                self.assertEqual(pill._theme_id, "qq_midnight")
+            finally:
+                ctrl._watch_timer.stop()
+                ctrl._auto_patrol_timer.stop()
+                ctrl.floating_widget.close()
+                ctrl.main_window.close()
+                ctrl.pill_widget.close()
+
+            # Classic wechat profile check
+            ctrl_wx = DesktopTodoController(store=store, app_mode="wechat")
+            try:
+                self.assertEqual(ctrl_wx.main_window.windowTitle(), "微信实时待办 · 桌面工作台")
+                self.assertEqual(ctrl_wx.floating_widget._title_lbl.text(), "微信实时待办")
+                self.assertIn("微信待办 · 3", ctrl_wx.pill_widget._label.text())
+            finally:
+                ctrl_wx._watch_timer.stop()
+                ctrl_wx._auto_patrol_timer.stop()
+                ctrl_wx.floating_widget.close()
+                ctrl_wx.main_window.close()
+                ctrl_wx.pill_widget.close()
+
+    def test_v3_qq_dual_source_config_persistence_detect_test_and_import(self) -> None:
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            store = InboxStore(db_path=tmp_dir / "inbox.db")
+            hcfg_path = tmp_dir / "hybrid_sources.json"
+            wcfg_path = tmp_dir / "auto_worker.json"
+
+            win = DesktopMainWindow(
+                store,
+                worker_config_path=wcfg_path,
+                hybrid_config_path=hcfg_path,
+                app_mode="hybrid",
+            )
+            try:
+                win._switch_tab(1)
+                self.assertEqual(win._qq_db_key.echoMode(), QLineEdit.EchoMode.Password)
+                win._qq_key_toggle_btn.click()
+                self.assertEqual(win._qq_db_key.echoMode(), QLineEdit.EchoMode.Normal)
+                win._qq_key_toggle_btn.click()
+                self.assertEqual(win._qq_db_key.echoMode(), QLineEdit.EchoMode.Password)
+
+                # Mock detect_qq_nt_dbs
+                fake_dbs = [{"path": str(tmp_dir / "nt_msg_plain.db"), "uin": "10086", "size_bytes": 2048000, "is_plaintext": True}]
+                with patch("qq_todo.config.detect_qq_nt_dbs", return_value=fake_dbs):
+                    win._on_detect_qq_dbs()
+                self.assertEqual(win._qq_db_path.text(), str(tmp_dir / "nt_msg_plain.db"))
+                self.assertIn("10086", win._qq_cfg_msg.text())
+
+                # Persist QQ source settings
+                idx_ob = win._qq_mode_combo.findData("onebot")
+                win._qq_mode_combo.setCurrentIndex(idx_ob)
+                win._qq_db_key.setText("mock-qq-key-123")
+                win._qq_onebot_url.setText("http://127.0.0.1:3099")
+                win._qq_onebot_token.setText("mock-ob-tok")
+                win._save_hybrid_cfg()
+
+                saved = json.loads(hcfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["qq_source_mode"], "onebot")
+                self.assertEqual(saved["qq_db_key"], "mock-qq-key-123")
+                self.assertEqual(saved["qq_onebot_url"], "http://127.0.0.1:3099")
+                self.assertEqual(saved["qq_onebot_token"], "mock-ob-tok")
+
+                # Mock test_qq_source on QThread
+                with patch("bridge.desktop_todo_app.test_qq_source", return_value={"ok": True, "source_mode": "onebot", "message": "OneBot 就绪"}):
+                    win._start_test_qq_source()
+                    self.assertIsNotNone(win._qq_test_thread)
+                    win._qq_test_thread.wait(3000)
+                    self.app.processEvents()
+                self.assertIn("连接正常", win._qq_cfg_msg.text())
+
+                # Import legacy standalone qq_todo SQLite DB
+                legacy_qq = tmp_dir / "legacy_qq.db"
+                conn = sqlite3.connect(str(legacy_qq))
+                conn.execute(
+                    "CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT, detail TEXT, priority TEXT, due_text TEXT, source_type TEXT, source_chat TEXT, status TEXT)"
+                )
+                conn.execute(
+                    "INSERT INTO tasks VALUES (1, '旧QQ库实验数据整理', '附表格截图', 'high', '周五', 'qq_local_db', '实验室通知群', 'pending')"
+                )
+                conn.commit()
+                conn.close()
+
+                imported = win.import_qq_store(legacy_qq)
+                self.assertEqual(imported, 1)
+                qq_tasks = store.list_tasks(source_platform="qq")
+                self.assertEqual(len(qq_tasks), 1)
+                self.assertEqual(qq_tasks[0].title, "旧QQ库实验数据整理")
+            finally:
+                win.close()
+
+            # Reload persisted hybrid config
+            win2 = DesktopMainWindow(store, worker_config_path=wcfg_path, hybrid_config_path=hcfg_path)
+            try:
+                self.assertEqual(win2._qq_mode_combo.currentData(), "onebot")
+                self.assertEqual(win2._qq_onebot_url.text(), "http://127.0.0.1:3099")
+                self.assertEqual(win2._qq_db_key.text(), "mock-qq-key-123")
+            finally:
+                win2.close()
+
+    def test_v3_github_updater_card_banner_and_offline_guard(self) -> None:
+        from bridge.desktop_todo_app import _is_update_check_suppressed
+
+        self.assertTrue(_is_update_check_suppressed())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            store = InboxStore(db_path=tmp_dir / "inbox.db")
+            win = DesktopMainWindow(store, hybrid_config_path=tmp_dir / "hybrid_sources.json")
+            try:
+                win.show()
+                self.app.processEvents()
+                self.assertFalse(win._update_banner.isVisible())
+                self.assertFalse(win._upd_apply_btn.isEnabled())
+
+                fake_upd = {
+                    "ok": True,
+                    "has_update": True,
+                    "current_version": "3.0.0",
+                    "latest_version": "3.1.0",
+                    "release_title": "v3.1.0 双源优化版",
+                    "release_notes": "- 提升 QQ 群同步速度\n- 优化皮肤对比度",
+                    "release_url": "https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.1.0",
+                    "zip_url": "http://127.0.0.1/fake.zip",
+                    "install_mode": "zip",
+                }
+                with patch("bridge.desktop_todo_app.check_for_updates", return_value=fake_upd):
+                    win.start_check_updates(silent=False)
+                    self.assertIsNotNone(win._update_check_thread)
+                    win._update_check_thread.wait(3000)
+                    self.app.processEvents()
+
+                self.assertTrue(win._update_banner.isVisible())
+                self.assertIn("v3.1.0", win._update_banner_lbl.text())
+                self.assertTrue(win._upd_apply_btn.isEnabled())
+                self.assertFalse(win._upd_notes_lbl.isHidden())
+                with patch("bridge.desktop_todo_app._check_local_http", return_value=False):
+                    win._switch_tab(1)
+                self.app.processEvents()
+                self.assertTrue(win._upd_notes_lbl.isVisible())
+                self.assertIn("QQ 群同步速度", win._upd_notes_lbl.text())
+
+                fake_apply = {
+                    "ok": True,
+                    "mode": "zip",
+                    "updated_files_count": 4,
+                    "skipped_protected_count": 2,
+                    "message": "ZIP 覆盖更新完成：更新 4 个文件。",
+                }
+                with patch("bridge.desktop_todo_app.apply_update", return_value=fake_apply):
+                    win.start_apply_update()
+                    self.assertIsNotNone(win._update_apply_thread)
+                    win._update_apply_thread.wait(3000)
+                    self.app.processEvents()
+
+                self.assertFalse(win._update_banner.isVisible())
+                self.assertFalse(win._upd_apply_btn.isEnabled())
+                self.assertIn("更新完成", win._upd_status_lbl.text())
+            finally:
+                win.close()
+
+        # Standalone qq_todo desktop updater smoke check
+        from qq_todo.desktop_todo_app import DesktopMainWindow as QQDesktopMainWindow
+        from qq_todo.storage import TodoStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            qstore = TodoStore(db_path=Path(tmp) / "qq.db")
+            qwin = QQDesktopMainWindow(qstore, state_path=Path(tmp) / "ui.json")
+            try:
+                self.assertTrue(hasattr(qwin, "_upd_check_btn"))
+                self.assertFalse(qwin._upd_apply_btn.isEnabled())
+                qwin._on_update_check_finished(
+                    {"ok": True, "has_update": True, "current_version": "3.0.0", "latest_version": "3.2.0"}
+                )
+                self.assertTrue(qwin._upd_apply_btn.isEnabled())
+                self.assertIn("v3.2.0", qwin._upd_status_lbl.text())
+            finally:
+                qwin.close()
+
+    def test_v3_layout_regression_guards_across_themes_banner_and_tab2(self) -> None:
+        from PySide6.QtWidgets import QComboBox, QLabel, QSizePolicy, QSpinBox
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            store = InboxStore(db_path=tmp_dir / "layout_guard.db")
+            for idx in range(5):
+                store.add_task(
+                    title=f"课程实验待办 #{idx + 1}：按时提交报告并附源码",
+                    detail="群公告提醒截止前上传教学平台，逾期无法补交。",
+                    deadline="明天 20:00",
+                    priority="high" if idx < 2 else "normal",
+                    source_title="自动控制课程群" if idx % 2 == 0 else "QQ · 机器人创新实验室",
+                    source_platform="wechat" if idx % 2 == 0 else "qq",
+                )
+            done_task, _ = store.add_task(
+                title="完成英语四级模拟卷听力复盘",
+                detail="已整理错词清单并归档。",
+                deadline="",
+                priority="low",
+                source_title="手动新建",
+                source_platform="manual",
+            )
+            store.toggle_task(done_task.id, True)
+
+            ctrl = DesktopTodoController(
+                store=store,
+                app_mode="hybrid",
+                worker_config_path=tmp_dir / "auto_worker.json",
+                hybrid_config_path=tmp_dir / "hybrid_sources.json",
+            )
+            try:
+                win = ctrl.main_window
+                flt = ctrl.floating_widget
+
+                # Progress ring must display real percentage immediately on first load (1 / 6 => 17%)
+                self.assertEqual(round(win._main_ring._pct), round(100 * 1 / 6))
+                self.assertEqual(round(flt._ring._pct), round(100 * 1 / 6))
+
+                win.resize(1180, 760)
+                win._switch_tab(0)
+                win._set_filter("all")
+                win._on_update_check_finished(
+                    {
+                        "ok": True,
+                        "has_update": True,
+                        "current_version": "3.0.0",
+                        "latest_version": "3.1.0",
+                        "release_title": "v3.1.0 双源同步增强版",
+                        "release_notes": "- 提升双源同步速度\n- 强化布局稳定性",
+                        "release_url": "https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.1.0",
+                    },
+                    silent=False,
+                )
+                win.show()
+                self.app.processEvents()
+                self.assertTrue(win._update_banner.isVisible())
+
+                for theme_id in ("obsidian", "porcelain", "qq_midnight"):
+                    win.set_theme(theme_id)
+                    for _ in range(2):
+                        self.app.processEvents()
+                    self.assertEqual(round(win._main_ring._pct), 17, f"Ring mismatch in {theme_id}")
+                    cards = [
+                        win._m_list_lay.itemAt(i).widget()
+                        for i in range(win._m_list_lay.count() - 1)
+                        if isinstance(win._m_list_lay.itemAt(i).widget(), TaskCardWidget)
+                    ]
+                    self.assertEqual(len(cards), 6)
+                    for card in cards:
+                        self.assertGreaterEqual(
+                            card.height(),
+                            80,
+                            f"TaskCard squashed in {theme_id}: height={card.height()}",
+                        )
+                        badge_labels = [
+                            lbl
+                            for lbl in card.findChildren(QLabel)
+                            if lbl.sizePolicy().verticalPolicy() == QSizePolicy.Policy.Fixed
+                        ]
+                        self.assertGreaterEqual(len(badge_labels), 1)
+                        for blbl in badge_labels:
+                            self.assertGreaterEqual(
+                                blbl.height(),
+                                20,
+                                f"Badge squashed in {theme_id}: text={blbl.text()!r}, height={blbl.height()}",
+                            )
+
+                # Tab 2 Card 1 input widgets must never clip vertically even with top update banner visible
+                win.resize(1180, 960)
+                with patch("bridge.desktop_todo_app._check_local_http", return_value=True):
+                    win._switch_tab(1)
+                for _ in range(2):
+                    self.app.processEvents()
+
+                card1_inputs = (
+                    win._cfg_backend,
+                    win._cfg_interval,
+                    win._cfg_base_url,
+                    win._cfg_model,
+                    win._cfg_model_picker,
+                    win._cfg_api_key,
+                )
+                for widget in card1_inputs:
+                    self.assertIsInstance(widget, (QComboBox, QLineEdit, QSpinBox))
+                    self.assertGreaterEqual(
+                        widget.height(),
+                        30,
+                        f"Tab 2 Card 1 input clipped: {type(widget).__name__} height={widget.height()}",
+                    )
+                self.assertGreaterEqual(win._cfg_privacy_lbl.height(), 34)
+            finally:
+                ctrl._watch_timer.stop()
+                ctrl._auto_patrol_timer.stop()
+                ctrl.floating_widget.close()
+                ctrl.main_window.close()
+                ctrl.pill_widget.close()
 
 
 if __name__ == "__main__":

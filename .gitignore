@@ -49,3 +49,8 @@ venv/
 Thumbs.db
 .vscode/
 .idea/
+
+# Updater backups & QA artifacts
+.update_backup/
+qa_previews/
+*.bak

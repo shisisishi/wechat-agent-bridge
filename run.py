@@ -1,8 +1,11 @@
-"""CLI & GUI entry point for WeChat Agent Bridge."""
+"""CLI & GUI entry point for WeChat + QQ Agent Bridge (v3.0.0)."""
 
 from __future__ import annotations
 
 import argparse
+import inspect
+import json
+import os
 import sys
 from pathlib import Path
 
@@ -11,10 +14,27 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 
+def _supports_app_arg(fn: object) -> bool:
+    try:
+        src = inspect.getsource(fn)  # type: ignore[arg-type]
+        return "--app" in src
+    except Exception:
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
     parser = argparse.ArgumentParser(
         prog="wechat-agent-bridge",
-        description="将微信聊天记录与附件直接桥接到本机 AI Agent (Antigravity / Codex / Claude / OpenClaw / Obsidian)",
+        description="微信 + QQ 混合 AI 待办与本地桥接工具（支持 GitHub 一键检查与更新）",
+    )
+    parser.add_argument(
+        "--app",
+        choices=["hybrid", "wechat", "qq"],
+        default="hybrid",
+        help="启动应用形态: hybrid(微信+QQ混合待办，默认) / wechat(纯微信待办) / qq(独立 QQ 待办工作台)",
     )
     parser.add_argument(
         "--ingest",
@@ -51,7 +71,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--detect",
         action="store_true",
-        help="仅在命令行打印本机检测到的微信版本、数据库目录、MCP 状态与 AI Agent 列表",
+        help="仅在命令行打印版本、微信 4.x、QQNT 本地数据库、MCP 状态与本机 AI Agent 列表",
+    )
+    parser.add_argument(
+        "--check-update",
+        action="store_true",
+        help="检查 GitHub 仓库最新 Release/提交版本",
+    )
+    parser.add_argument(
+        "--update",
+        action="store_true",
+        help="从 GitHub 安全一键更新当前仓库（自动保护 .env、数据库与用户配置）",
+    )
+    parser.add_argument(
+        "--force-zip",
+        action="store_true",
+        help="配合 --update 使用：强制通过 ZIP 覆盖更新（即使当前目录为 Git 仓库）",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="配合 --check-update / --update 使用：输出 JSON 格式结果",
     )
     parser.add_argument(
         "--setup-mcp",
@@ -67,6 +108,27 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
+
+    if args.check_update:
+        from bridge.updater import _format_check_human, check_for_updates
+
+        info = check_for_updates(project_root=PROJECT_ROOT)
+        if args.as_json:
+            print(json.dumps(info, ensure_ascii=False, indent=2))
+        else:
+            print(_format_check_human(info))
+        return 0 if info.get("ok") else 1
+
+    if args.update:
+        from bridge.updater import apply_update
+
+        res = apply_update(PROJECT_ROOT, force_zip=args.force_zip)
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            tag = "OK" if res.get("ok") else "ERR"
+            print(f"[{tag}] {res.get('message', '')}")
+        return 0 if res.get("ok") else 1
 
     if args.setup_mcp:
         from bridge.wechat_db_client import WeChatCLIService, install_mcp_client
@@ -95,18 +157,39 @@ def main(argv: list[str] | None = None) -> int:
         return rc
 
     if args.detect:
+        from bridge import __version__ as bridge_version
         from bridge.agents.detector import detect_local_targets, detect_wechat_environment
+        from bridge.updater import detect_install_mode
         from bridge.wechat_db_client import WeChatCLIService, detect_wechat_db_paths, get_mcp_clients_status
         from bridge.win_integration import get_share_target_status, is_sendto_installed
+
+        try:
+            from qq_todo import __version__ as qq_version
+            from qq_todo.config import detect_qq_nt_dbs
+
+            qq_dbs = detect_qq_nt_dbs()
+        except Exception:
+            qq_version = "unavailable"
+            qq_dbs = []
 
         w = detect_wechat_environment()
         db_info = detect_wechat_db_paths()
         svc = WeChatCLIService(PROJECT_ROOT)
         mcp_st = get_mcp_clients_status(PROJECT_ROOT)
         st = get_share_target_status()
+
+        print(
+            f"WeChat + QQ Agent Bridge: v{bridge_version} "
+            f"(qq_todo=v{qq_version}, install_mode={detect_install_mode(PROJECT_ROOT)})"
+        )
         print(f"WeChat: installed={w.installed}, version={w.version}, native_share_ready={w.supports_native_share}")
         print(f"WeChat DB dir: {db_info.db_storage_dir or '(not detected)'} | self_wxid={db_info.self_wxid or '-'}")
         print(f"wechat-cli bundled: built={svc.is_built()}, url={svc.base_url}")
+        print(f"QQNT nt_msg.db detected: {len(qq_dbs)} database(s)")
+        for item in qq_dbs[:5]:
+            kind = "plaintext" if item.get("is_plaintext") else "encrypted(SQLCipher4)"
+            size_mb = float(item.get("size_bytes") or 0) / (1024 * 1024)
+            print(f"  [QQ] uin={item.get('uin', '-')} | {kind} | {size_mb:.1f} MB -> {item.get('path', '')}")
         print("MCP clients:")
         for cid, info in mcp_st.items():
             print(f"  [{'INSTALLED' if info['installed'] else 'NOT SET  '}] {cid:<12} -> {info['config_path']}")
@@ -119,10 +202,20 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  [{state}] {t.id:<16} | {t.mode:<11} | {t.name} -> {detail}")
         return 0
 
+    mode = "pill" if args.minimized else args.mode
+    if args.app == "qq":
+        from qq_todo.desktop_todo_app import main as launch_qq_desktop
+
+        qq_mode = "desktop" if mode == "window" else mode
+        return int(launch_qq_desktop(["--mode", qq_mode]))
+
     from bridge.desktop_todo_app import main as launch_desktop
 
-    mode = "pill" if args.minimized else args.mode
-    return launch_desktop(["--mode", mode])
+    os.environ["WECHAT_BRIDGE_APP_MODE"] = args.app
+    launch_argv = ["--mode", mode]
+    if _supports_app_arg(launch_desktop):
+        launch_argv = ["--app", args.app, "--mode", mode]
+    return int(launch_desktop(launch_argv))
 
 
 if __name__ == "__main__":

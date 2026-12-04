@@ -1,8 +1,8 @@
-"""Silent single-instance launcher for WeChat Todo Desktop Studio + Floating Widget.
+"""Silent single-instance launcher for WeChat + QQ Hybrid Todo Studio & Floating Widget.
 
-Replaces any older running `wechat-agent-bridge` GUI instance cleanly, then starts the
-native PySide6 Pure-Todo Desktop Studio and always-on-top floating widget without any
-console window flash.
+Replaces any older running GUI instance cleanly, then forwards all CLI arguments
+(such as `--app hybrid|wechat|qq` and `--mode both|widget|desktop|pill`) to `run.main()`
+without any console window flash.
 """
 
 from __future__ import annotations
@@ -40,12 +40,13 @@ def _stop_previous_instances() -> None:
         pass
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     _stop_previous_instances()
     from run import main as run_main
 
-    argv = sys.argv[1:] or ["--mode", "both"]
-    return int(run_main(argv))
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    effective_args = raw_args if raw_args else ["--app", "hybrid", "--mode", "both"]
+    return int(run_main(effective_args))
 
 
 if __name__ == "__main__":
