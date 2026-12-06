@@ -417,12 +417,12 @@ class DesktopTodoAppTests(unittest.TestCase):
                 for b in win._nav_btns:
                     self.assertFalse(b.isHidden())
 
-                # Pure sidebar sync button and 5-skin theme selector must be visible & functional
+                # Pure sidebar sync button and 6-skin theme selector must be visible & functional
                 self.assertFalse(win._side_sync_btn.isHidden())
-                self.assertEqual(win._theme_combo.count(), 5)
+                self.assertEqual(win._theme_combo.count(), 6)
                 self.assertEqual(
                     [tid for tid, _ in THEME_OPTIONS],
-                    ["obsidian", "porcelain", "aurora", "warm_paper", "qq_midnight"],
+                    ["obsidian", "porcelain", "aurora", "warm_paper", "qq_midnight", "wecom-indigo"],
                 )
 
                 for tid, _label in THEME_OPTIONS:
@@ -769,6 +769,14 @@ class DesktopTodoAppTests(unittest.TestCase):
                 source_platform="qq",
             )
             store.add_task(
+                title="周五前提交接口联调文档",
+                detail="企微项目评审群通知",
+                deadline="本周五 18:00",
+                priority="high",
+                source_title="企微 · 项目评审群",
+                source_platform="wecom",
+            )
+            store.add_task(
                 title="去图书馆借阅控制系统教材",
                 deadline="本周五",
                 priority="normal",
@@ -776,16 +784,16 @@ class DesktopTodoAppTests(unittest.TestCase):
                 source_platform="manual",
             )
 
-            # Hybrid profile check
+            # Hybrid 3-in-1 profile check
             ctrl = DesktopAppController(store=store, app_mode="hybrid")
             try:
                 win = ctrl.main_window
                 flt = ctrl.floating_widget
                 pill = ctrl.pill_widget
 
-                self.assertIn("微信 + QQ 待办工作台", win.windowTitle())
-                self.assertEqual(flt._title_lbl.text(), "微信 + QQ 待办")
-                self.assertIn("微信+QQ待办 · 3", pill._label.text())
+                self.assertIn("微信 + QQ + 企微 待办工作台", win.windowTitle())
+                self.assertEqual(flt._title_lbl.text(), "微信 + QQ + 企微 待办")
+                self.assertIn("微信+QQ+企微 · 4", pill._label.text())
                 self.assertGreaterEqual(win.minimumWidth(), 1090)
                 self.assertGreaterEqual(win.minimumHeight(), 660)
                 self.assertGreaterEqual(flt.minimumWidth(), 430)
@@ -797,14 +805,21 @@ class DesktopTodoAppTests(unittest.TestCase):
                 self.app.processEvents()
 
                 # Source platform pill counts
-                self.assertEqual(win._m_platform_btns["all"].text(), "全部 (3)")
+                self.assertEqual(win._m_platform_btns["all"].text(), "全部 (4)")
                 self.assertEqual(win._m_platform_btns["wechat"].text(), "微信 (1)")
                 self.assertEqual(win._m_platform_btns["qq"].text(), "QQ (1)")
+                self.assertEqual(win._m_platform_btns["wecom"].text(), "企微 (1)")
                 self.assertEqual(win._m_platform_btns["manual"].text(), "手动 (1)")
                 self.assertEqual(flt._platform_btns["qq"].text(), "QQ (1)")
+                self.assertEqual(flt._platform_btns["wecom"].text(), "企微 (1)")
 
                 # Filter each platform cleanly in both MainWindow and FloatingMiniWidget
-                for plat, expected_badge in (("wechat", "微信 · 线代"), ("qq", "QQ · 自动化"), ("manual", "手动")):
+                for plat, expected_badge in (
+                    ("wechat", "微信 · 线代"),
+                    ("qq", "QQ · 自动化"),
+                    ("wecom", "企微 · 项目评审群"),
+                    ("manual", "手动"),
+                ):
                     win._set_platform_filter(plat)
                     flt._set_platform_filter(plat)
                     self.app.processEvents()
@@ -825,13 +840,13 @@ class DesktopTodoAppTests(unittest.TestCase):
                     self.assertIn(expected_badge, m_cards[0]._source_badge_lbl.text())
                     self.assertIn(expected_badge, f_cards[0]._source_badge_lbl.text())
 
-                # Reset to all & check zero horizontal overlap on platform filter buttons & cards
+                # Reset to all & check zero horizontal overlap on all 5 platform filter buttons & cards
                 win._set_platform_filter("all")
                 flt._set_platform_filter("all")
                 self.app.processEvents()
 
                 for btn_map in (win._m_platform_btns, flt._platform_btns):
-                    ordered = [btn_map[k].geometry() for k in ("all", "wechat", "qq", "manual")]
+                    ordered = [btn_map[k].geometry() for k in ("all", "wechat", "qq", "wecom", "manual")]
                     for a, b in zip(ordered, ordered[1:]):
                         self.assertLessEqual(a.right(), b.left(), f"Platform filter buttons overlap: {a} vs {b}")
 
@@ -841,11 +856,12 @@ class DesktopTodoAppTests(unittest.TestCase):
                     if isinstance(w, TaskCardWidget):
                         self.assertLessEqual(w.minimumSizeHint().width(), flt_vp)
 
-                # Test 5th skin qq_midnight across all 3 views
-                win.set_theme("qq_midnight")
-                self.assertEqual(win.current_theme(), "qq_midnight")
-                self.assertEqual(flt._theme_id, "qq_midnight")
-                self.assertEqual(pill._theme_id, "qq_midnight")
+                # Test 5th skin qq_midnight and 6th skin wecom-indigo across all 3 views
+                for skin_id in ("qq_midnight", "wecom-indigo"):
+                    win.set_theme(skin_id)
+                    self.assertEqual(win.current_theme(), skin_id)
+                    self.assertEqual(flt._theme_id, skin_id)
+                    self.assertEqual(pill._theme_id, skin_id)
             finally:
                 ctrl._watch_timer.stop()
                 ctrl._auto_patrol_timer.stop()
@@ -858,13 +874,40 @@ class DesktopTodoAppTests(unittest.TestCase):
             try:
                 self.assertEqual(ctrl_wx.main_window.windowTitle(), "微信实时待办 · 桌面工作台")
                 self.assertEqual(ctrl_wx.floating_widget._title_lbl.text(), "微信实时待办")
-                self.assertIn("微信待办 · 3", ctrl_wx.pill_widget._label.text())
+                self.assertIn("微信待办 · 4", ctrl_wx.pill_widget._label.text())
             finally:
                 ctrl_wx._watch_timer.stop()
                 ctrl_wx._auto_patrol_timer.stop()
                 ctrl_wx.floating_widget.close()
                 ctrl_wx.main_window.close()
                 ctrl_wx.pill_widget.close()
+
+            # Standalone WeCom profile check (defaults to 6th skin wecom-indigo + paste ingest)
+            with tempfile.TemporaryDirectory() as tmp_wc:
+                wc_store = InboxStore(db_path=Path(tmp_wc) / "wecom_only.db")
+                ctrl_wc = DesktopTodoController(store=wc_store, app_mode="wecom")
+                try:
+                    self.assertIn("企业微信实时待办", ctrl_wc.main_window.windowTitle())
+                    self.assertEqual(ctrl_wc.floating_widget._title_lbl.text(), "企业微信实时待办")
+                    self.assertEqual(ctrl_wc.main_window.current_theme(), "wecom-indigo")
+                    self.assertEqual(ctrl_wc.floating_widget._theme_id, "wecom-indigo")
+                    self.assertEqual(ctrl_wc.pill_widget._theme_id, "wecom-indigo")
+
+                    paste_res = ctrl_wc.main_window.ingest_wecom_pasted_text(
+                        "周总监 2026-12-06 09:30:00\n紧急：今天 18:00 前提交版本发布检查表",
+                        chat_name="产品研发组",
+                        use_llm=False,
+                    )
+                    self.assertTrue(paste_res["ok"])
+                    self.assertGreaterEqual(paste_res["added_count"], 1)
+                    self.assertEqual(ctrl_wc.main_window._m_platform_btns["wecom"].text(), "企微 (1)")
+                    self.assertIn("企微待办 · 1", ctrl_wc.pill_widget._label.text())
+                finally:
+                    ctrl_wc._watch_timer.stop()
+                    ctrl_wc._auto_patrol_timer.stop()
+                    ctrl_wc.floating_widget.close()
+                    ctrl_wc.main_window.close()
+                    ctrl_wc.pill_widget.close()
 
     def test_v3_qq_dual_source_config_persistence_detect_test_and_import(self) -> None:
         import sqlite3
@@ -1084,7 +1127,7 @@ class DesktopTodoAppTests(unittest.TestCase):
                 self.app.processEvents()
                 self.assertTrue(win._update_banner.isVisible())
 
-                for theme_id in ("obsidian", "porcelain", "qq_midnight"):
+                for theme_id in ("obsidian", "porcelain", "qq_midnight", "wecom-indigo"):
                     win.set_theme(theme_id)
                     for _ in range(2):
                         self.app.processEvents()

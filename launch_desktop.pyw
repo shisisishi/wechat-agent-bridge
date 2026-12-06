@@ -1,13 +1,14 @@
-"""Silent single-instance launcher for WeChat + QQ Hybrid Todo Studio & Floating Widget.
+"""Silent single-instance launcher for WeChat + QQ + WeCom 3-in-1 Todo Studio & Floating Widget.
 
-Replaces any older running GUI instance cleanly, then forwards all CLI arguments
-(such as `--app hybrid|wechat|qq` and `--mode both|widget|desktop|pill`) to `run.main()`
-without any console window flash.
+Replaces any older running GUI instance cleanly (without stopping a running `--wecom-callback`
+gateway), then forwards all CLI arguments (`--app hybrid|wechat|qq|wecom`, `--mode both|widget|desktop|pill`,
+`--wecom-mode`, `--wecom-port`) to `run.main()` without any console window flash.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -21,10 +22,12 @@ def _stop_previous_instances() -> None:
     if os.name != "nt":
         return
     my_pid = os.getpid()
+    folder_pat = re.escape(PROJECT_ROOT.name).replace("'", "''")
     ps_cmd = (
         "Get-CimInstance Win32_Process | "
         f"Where-Object {{ $_.ProcessId -ne {my_pid} -and $_.Name -match '^pythonw?\\.exe$' "
-        "-and $_.CommandLine -match 'wechat-agent-bridge.*(run\\.py|launch_desktop\\.pyw|desktop_todo_app)' } | "
+        f"-and $_.CommandLine -match '(wechat-agent-bridge|{folder_pat}).*(run\\.py|launch_desktop\\.pyw|desktop_todo_app)' "
+        "-and $_.CommandLine -notmatch 'wecom-callback|wecom-gateway' } | "
         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
     )
     try:

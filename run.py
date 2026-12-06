@@ -1,4 +1,4 @@
-"""CLI & GUI entry point for WeChat + QQ Agent Bridge (v3.0.0)."""
+"""CLI & GUI entry point for WeChat + QQ + WeCom 3-in-1 Agent Bridge (v3.1.0)."""
 
 from __future__ import annotations
 
@@ -22,19 +22,41 @@ def _supports_app_arg(fn: object) -> bool:
         return False
 
 
-def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="wechat-agent-bridge",
-        description="微信 + QQ 混合 AI 待办与本地桥接工具（支持 GitHub 一键检查与更新）",
+        description="微信 + QQ + 企业微信（WeCom）三端融合 AI 待办与本地只读桥接工具（v3.1.0，支持 GitHub 一键安全更新）",
     )
     parser.add_argument(
         "--app",
-        choices=["hybrid", "wechat", "qq"],
+        choices=["hybrid", "wechat", "qq", "wecom"],
         default="hybrid",
-        help="启动应用形态: hybrid(微信+QQ混合待办，默认) / wechat(纯微信待办) / qq(独立 QQ 待办工作台)",
+        help=(
+            "启动应用形态: hybrid(微信+QQ+企微三端混合待办，默认) / "
+            "wechat(纯微信待办) / qq(独立 QQ 待办工作台) / wecom(企业微信待办工作台)"
+        ),
+    )
+    parser.add_argument(
+        "--wecom-callback",
+        action="store_true",
+        help="启动企业微信（WeCom）本地只读回调与 JSON Webhook 接收网关（默认 127.0.0.1:18796）",
+    )
+    parser.add_argument(
+        "--wecom-mode",
+        choices=["auto", "callback", "local_db", "uia", "drop"],
+        default="",
+        help="覆盖企业微信数据源模式: auto / callback / local_db / uia / drop",
+    )
+    parser.add_argument(
+        "--wecom-host",
+        default="",
+        help="企业微信只读回调网关监听主机（留空沿用 wecom_config.json，默认 127.0.0.1）",
+    )
+    parser.add_argument(
+        "--wecom-port",
+        type=int,
+        default=None,
+        help="企业微信只读回调网关监听端口（留空沿用 wecom_config.json，默认 18796）",
     )
     parser.add_argument(
         "--ingest",
@@ -55,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--source",
         default="sendto",
-        help="来源标识 (windows_share_target / sendto / cli / drop)",
+        help="来源标识 (windows_share_target / sendto / cli / drop / wecom)",
     )
     parser.add_argument(
         "--mode",
@@ -71,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--detect",
         action="store_true",
-        help="仅在命令行打印版本、微信 4.x、QQNT 本地数据库、MCP 状态与本机 AI Agent 列表",
+        help="仅在命令行打印版本、微信 4.x、QQNT、企业微信（WeCom）本地状态、MCP 状态与本机 AI Agent 列表",
     )
     parser.add_argument(
         "--check-update",
@@ -106,8 +128,45 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="从本机 AI Agent 移除 wechat-cli MCP Server 配置",
     )
+    return parser
 
-    args = parser.parse_args(argv)
+
+def _preprocess_argv(argv: list[str] | None) -> list[str]:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0].strip().lower() == "wecom-gateway":
+        return ["--wecom-callback", *raw[1:]]
+    return raw
+
+
+def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+    parser = build_parser()
+    args = parser.parse_args(_preprocess_argv(argv))
+
+    if args.wecom_mode:
+        os.environ["WECOM_SOURCE_MODE"] = args.wecom_mode
+    if args.wecom_port is not None:
+        os.environ["WECOM_CALLBACK_PORT"] = str(args.wecom_port)
+    if args.wecom_host:
+        os.environ["WECOM_CALLBACK_HOST"] = str(args.wecom_host)
+
+    if args.wecom_callback:
+        from wecom_todo.config import load_wecom_config
+        from wecom_todo.wecom_callback import run_callback_server
+
+        wcfg = load_wecom_config()
+        if args.wecom_mode:
+            wcfg.source_mode = args.wecom_mode
+        return int(
+            run_callback_server(
+                wcfg,
+                host=args.wecom_host or None,
+                port=args.wecom_port,
+                quiet=False,
+            )
+        )
 
     if args.check_update:
         from bridge.updater import _format_check_human, check_for_updates
@@ -172,6 +231,17 @@ def main(argv: list[str] | None = None) -> int:
             qq_version = "unavailable"
             qq_dbs = []
 
+        try:
+            from wecom_todo.config import discover_wxwork_accounts
+            from wecom_todo.wecom_source import WeComMessageSource
+
+            wecom_src = WeComMessageSource()
+            wecom_desc = wecom_src.describe()
+            wxwork_accounts = discover_wxwork_accounts()
+        except Exception:
+            wecom_desc = None
+            wxwork_accounts = []
+
         w = detect_wechat_environment()
         db_info = detect_wechat_db_paths()
         svc = WeChatCLIService(PROJECT_ROOT)
@@ -179,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
         st = get_share_target_status()
 
         print(
-            f"WeChat + QQ Agent Bridge: v{bridge_version} "
+            f"WeChat + QQ + WeCom Agent Bridge: v{bridge_version} "
             f"(qq_todo=v{qq_version}, install_mode={detect_install_mode(PROJECT_ROOT)})"
         )
         print(f"WeChat: installed={w.installed}, version={w.version}, native_share_ready={w.supports_native_share}")
@@ -190,6 +260,16 @@ def main(argv: list[str] | None = None) -> int:
             kind = "plaintext" if item.get("is_plaintext") else "encrypted(SQLCipher4)"
             size_mb = float(item.get("size_bytes") or 0) / (1024 * 1024)
             print(f"  [QQ] uin={item.get('uin', '-')} | {kind} | {size_mb:.1f} MB -> {item.get('path', '')}")
+        if isinstance(wecom_desc, dict):
+            print(f"WeCom (企业微信): {wecom_desc.get('message', '')}")
+            print(
+                f"  [WeCom] callback={wecom_desc.get('callback_endpoint', '')} | "
+                f"webhook={wecom_desc.get('webhook_endpoint', '')} | "
+                f"drop_dir={wecom_desc.get('drop_dir', '')}"
+            )
+            print(f"  [WeCom] WXWork local accounts detected: {len(wxwork_accounts)}")
+        else:
+            print("WeCom (企业微信): unavailable")
         print("MCP clients:")
         for cid, info in mcp_st.items():
             print(f"  [{'INSTALLED' if info['installed'] else 'NOT SET  '}] {cid:<12} -> {info['config_path']}")

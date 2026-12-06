@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QGraphicsDropShadowEffect,
@@ -59,6 +60,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMenu,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -79,10 +81,12 @@ from .auto_todo_worker import (
 from .config import DATA_DIR, ensure_data_dirs
 from .hybrid_worker import (
     HYBRID_CONFIG_PATH,
+    ingest_wecom_text,
     load_or_create_hybrid_config,
     run_hybrid_cycle,
     save_hybrid_config,
     test_qq_source,
+    test_wecom_source,
 )
 from .lead_time import evaluate_task_lead_time, sort_tasks_with_lead_time
 from .llm_client import (
@@ -116,6 +120,7 @@ THEME_OPTIONS: tuple[tuple[str, str], ...] = (
     ("aurora", "极光赛博"),
     ("warm_paper", "暖纸自习"),
     ("qq_midnight", "企鹅星蓝"),
+    ("wecom-indigo", "企微靛蓝"),
 )
 
 QQ_SOURCE_MODE_OPTIONS: tuple[tuple[str, str], ...] = (
@@ -124,10 +129,19 @@ QQ_SOURCE_MODE_OPTIONS: tuple[tuple[str, str], ...] = (
     ("onebot", "onebot · 本机 OneBot / NapCat 只读接口"),
 )
 
+WECOM_SOURCE_MODE_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("auto", "auto · 自动（回调收件箱 + 导出目录 + 本地只读）"),
+    ("callback", "callback · 官方回调只读网关 (127.0.0.1:18796)"),
+    ("drop", "drop · 导出文件拖拽目录 (wecom_drop/)"),
+    ("local_db", "local_db · 本地 WXWork 数据目录只读"),
+    ("uia", "uia · 桌面只读 UIA 窗口快照（零管理员）"),
+)
+
 PLATFORM_FILTER_OPTIONS: tuple[tuple[str, str], ...] = (
     ("all", "全部"),
     ("wechat", "微信"),
     ("qq", "QQ"),
+    ("wecom", "企微"),
     ("manual", "手动"),
 )
 
@@ -302,6 +316,40 @@ _THEME_PALETTES: dict[str, dict[str, str]] = {
         "icon_bg": "rgba(30, 48, 77, 165)",
         "icon_hover": "rgba(46, 72, 112, 220)",
     },
+    "wecom-indigo": {
+        "text": "#f1f5f9",
+        "title": "#f8fafc",
+        "muted": "#94a3b8",
+        "done": "#64748b",
+        "bg": "#0b1120",
+        "sidebar": "#0f172a",
+        "border": "#1e3a5f",
+        "shell_bg": "rgba(15, 23, 42, 246)",
+        "shell_border": "rgba(56, 189, 248, 86)",
+        "header_bg": "rgba(37, 99, 235, 38)",
+        "banner_bg": "rgba(15, 23, 42, 218)",
+        "foot_bg": "rgba(11, 17, 32, 196)",
+        "card_bg": "rgba(20, 32, 58, 228)",
+        "card_hover": "rgba(27, 45, 82, 242)",
+        "card_border": "rgba(37, 99, 235, 72)",
+        "card_adv_bg": "rgba(38, 33, 66, 232)",
+        "card_exp_bg": "rgba(42, 21, 44, 198)",
+        "card_done_bg": "rgba(15, 23, 42, 168)",
+        "panel_bg": "#0f172a",
+        "input_bg": "#142038",
+        "input_border": "#25406b",
+        "btn_bg": "#172747",
+        "btn_hover": "#1e3461",
+        "btn_text": "#dbeafe",
+        "accent": "#2563eb",
+        "accent_hover": "#38bdf8",
+        "accent_soft": "rgba(37, 99, 235, 52)",
+        "accent_border": "rgba(56, 189, 248, 138)",
+        "accent_text": "#38bdf8",
+        "nav_hover": "#162645",
+        "icon_bg": "rgba(30, 58, 95, 170)",
+        "icon_hover": "rgba(37, 99, 235, 190)",
+    },
 }
 
 
@@ -324,12 +372,19 @@ def save_widget_ui_state(data: dict[str, Any], state_path: Path = WIDGET_UI_STAT
     except Exception:
         pass
 
+def _normalize_theme_id(theme_id: str | None, *, default: str = "obsidian") -> str:
+    tid = str(theme_id or default).strip().lower()
+    if tid in ("wecom_indigo", "wecom"):
+        tid = "wecom-indigo"
+    return tid if tid in _THEME_PALETTES else default
+
+
 def _is_light_theme(theme_id: str) -> bool:
-    return str(theme_id or "obsidian").strip().lower() in {"porcelain", "warm_paper"}
+    return _normalize_theme_id(theme_id) in {"porcelain", "warm_paper"}
 
 
 def _get_theme_palette(theme_id: str) -> dict[str, str]:
-    return _THEME_PALETTES.get(str(theme_id or "obsidian").strip().lower(), _THEME_PALETTES["obsidian"])
+    return _THEME_PALETTES[_normalize_theme_id(theme_id)]
 
 
 def build_theme_qss(theme_id: str = "obsidian") -> str:
@@ -394,13 +449,14 @@ QPushButton[chip="true"] {{
 QPushButton[chip="true"]:hover {{ color: {p['title']}; border-color: {p['accent_border']}; }}
 QPushButton[chip="true"][active="true"] {{ background-color: {p['accent']}; border-color: {p['accent']}; color: #ffffff; }}
 QPushButton[platChip="true"] {{
-    border-radius: 12px; padding: 3px 10px; font-size: 11.5px; font-weight: 700;
+    border-radius: 12px; padding: 3px 8px; font-size: 11px; font-weight: 700;
     background-color: {p['input_bg']}; border: 1px solid {p['input_border']}; color: {p['muted']};
 }}
 QPushButton[platChip="true"]:hover {{ color: {p['title']}; border-color: {p['accent_border']}; }}
 QPushButton[platChip="true"][active="true"] {{ background-color: {p['accent']}; border-color: {p['accent']}; color: #ffffff; }}
 QPushButton[platChip="true"][platform="wechat"][active="true"] {{ background-color: #059669; border-color: #10b981; color: #ffffff; }}
 QPushButton[platChip="true"][platform="qq"][active="true"] {{ background-color: #0284c7; border-color: #12b7f5; color: #ffffff; }}
+QPushButton[platChip="true"][platform="wecom"][active="true"] {{ background-color: #2563eb; border-color: #38bdf8; color: #ffffff; }}
 QPushButton[platChip="true"][platform="manual"][active="true"] {{ background-color: #475569; border-color: #64748b; color: #ffffff; }}
 #UpdateBanner {{
     background-color: {p['accent_soft']};
@@ -523,9 +579,7 @@ class ProgressRingWidget(QWidget):
         self._anim.valueChanged.connect(self._on_anim_val)
 
     def set_theme(self, theme_id: str) -> None:
-        tid = str(theme_id or "obsidian").strip().lower()
-        if tid not in _THEME_PALETTES:
-            tid = "obsidian"
+        tid = _normalize_theme_id(theme_id)
         if tid != self._theme_id:
             self._theme_id = tid
             self.update()
@@ -590,7 +644,18 @@ class ProgressRingWidget(QWidget):
 
 def _normalize_app_mode(app_mode: str | None = None) -> str:
     raw = str(app_mode or os.environ.get("WECHAT_BRIDGE_APP_MODE") or "hybrid").strip().lower()
-    return "wechat" if raw == "wechat" else "hybrid"
+    if raw == "wechat":
+        return "wechat"
+    if raw == "wecom":
+        return "wecom"
+    return "hybrid"
+
+
+def _default_theme_for_app_mode(app_mode: str) -> str:
+    env_theme = os.environ.get("WECHAT_BRIDGE_DEFAULT_THEME", "").strip()
+    if env_theme:
+        return _normalize_theme_id(env_theme)
+    return "wecom-indigo" if _normalize_app_mode(app_mode) == "wecom" else "obsidian"
 
 
 def _is_update_check_suppressed() -> bool:
@@ -630,7 +695,17 @@ class PatrolWorkerThread(QThread):
                 hcfg = load_or_create_hybrid_config(config_path=self._hybrid_config_path)
                 res = run_hybrid_cycle(
                     store=self._store,
-                    sources=("wechat", "qq"),
+                    sources=("wechat", "qq", "wecom"),
+                    force=self._force_refresh,
+                    worker_cfg=cfg,
+                    hybrid_cfg=hcfg,
+                    lookback_hours=self._lookback_hours,
+                )
+            elif self._app_mode == "wecom":
+                hcfg = load_or_create_hybrid_config(config_path=self._hybrid_config_path)
+                res = run_hybrid_cycle(
+                    store=self._store,
+                    sources=("wecom",),
                     force=self._force_refresh,
                     worker_cfg=cfg,
                     hybrid_cfg=hcfg,
@@ -661,6 +736,85 @@ class QQSourceTestWorkerThread(QThread):
         except Exception as exc:
             res = {"ok": False, "source_mode": self._hybrid_cfg.get("qq_source_mode", "auto"), "message": str(exc)}
         self.finished_result.emit(res)
+
+
+class WeComSourceTestWorkerThread(QThread):
+    finished_result = Signal(dict)
+
+    def __init__(self, hybrid_cfg: dict[str, Any], parent: QWidget | None = None):
+        super().__init__(parent)
+        self._hybrid_cfg = dict(hybrid_cfg)
+
+    def run(self) -> None:
+        try:
+            res = test_wecom_source(self._hybrid_cfg)
+        except Exception as exc:
+            res = {"ok": False, "source_mode": self._hybrid_cfg.get("wecom_source_mode", "auto"), "message": str(exc)}
+        self.finished_result.emit(res)
+
+
+class WeComPasteDialog(QDialog):
+    """Zero-admin-privilege dialog for pasting copied WeCom chat notices for instant DDL extraction."""
+
+    def __init__(self, parent: QWidget | None = None, *, initial_text: str = ""):
+        super().__init__(parent)
+        self.setWindowTitle("粘贴/导入企业微信消息提纯")
+        self.resize(540, 380)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        hint = QLabel(
+            "无需企微管理员权限：直接复制企业微信群通知或聊天记录粘贴到下方，系统将自动提炼截止时间并生成「企微」待办。"
+        )
+        hint.setWordWrap(True)
+        hint.setObjectName("MutedLabel")
+        lay.addWidget(hint)
+
+        chat_row = QHBoxLayout()
+        chat_row.addWidget(QLabel("来源群名："))
+        self._chat_input = QLineEdit()
+        self._chat_input.setPlaceholderText("例如：项目评审群 / 产品研发组（可留空）")
+        self._chat_input.setText("企业微信消息")
+        chat_row.addWidget(self._chat_input, 1)
+
+        clip_btn = QPushButton("读取剪贴板")
+        clip_btn.clicked.connect(self._fill_from_clipboard)
+        chat_row.addWidget(clip_btn)
+        lay.addLayout(chat_row)
+
+        self._text_edit = QPlainTextEdit()
+        self._text_edit.setPlaceholderText(
+            "示例：\n王经理 2026-12-06 10:30:00\n@所有人 本周五 18:00 前提交接口文档与联调排期。"
+        )
+        if initial_text:
+            self._text_edit.setPlainText(initial_text)
+        lay.addWidget(self._text_edit, 1)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        cancel_btn = QPushButton("取消")
+        cancel_btn.clicked.connect(self.reject)
+        btn_row.addWidget(cancel_btn)
+
+        ok_btn = QPushButton("提纯并加入企微待办")
+        ok_btn.setProperty("primary", True)
+        ok_btn.clicked.connect(self.accept)
+        btn_row.addWidget(ok_btn)
+        lay.addLayout(btn_row)
+
+    def _fill_from_clipboard(self) -> None:
+        cb = QApplication.clipboard()
+        if cb is not None:
+            txt = cb.text().strip()
+            if txt:
+                self._text_edit.setPlainText(txt)
+
+    def chat_name(self) -> str:
+        return self._chat_input.text().strip() or "企业微信消息"
+
+    def raw_text(self) -> str:
+        return self._text_edit.toPlainText().strip()
 
 
 class UpdateCheckWorkerThread(QThread):
@@ -950,6 +1104,19 @@ class TaskCardWidget(QFrame):
                 else ("#38bdf8", "rgba(18, 183, 245, 36)", "rgba(18, 183, 245, 95)")
             )
             return label, fg, bg, bd
+        if platform == "wecom":
+            clean = raw
+            for prefix in ("企微 · ", "企微·", "企业微信 · ", "企业微信·", "WeCom · ", "wecom · ", "企微:", "企微 "):
+                if clean.startswith(prefix):
+                    clean = clean[len(prefix) :].strip()
+                    break
+            label = f"企微 · {cls._clip(clean, max_len)}" if clean else "企微"
+            fg, bg, bd = (
+                ("#2563eb", "#dbeafe", "rgba(37, 99, 235, 115)")
+                if is_light
+                else ("#dbeafe", "rgba(37, 99, 235, 68)", "rgba(56, 189, 248, 125)")
+            )
+            return label, fg, bg, bd
         if platform == "manual":
             fg, bg, bd = (
                 ("#475569", "rgba(100, 116, 139, 22)", "rgba(100, 116, 139, 75)")
@@ -1015,12 +1182,13 @@ class FloatingPillWidget(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFixedSize(208 if self._app_mode == "hybrid" else 172, 46)
+        pill_w = 224 if self._app_mode == "hybrid" else (184 if self._app_mode == "wecom" else 172)
+        self.setFixedSize(pill_w, 46)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._drag_start: QPoint | None = None
         self._moved = False
         self._todo_count = 0
-        self._theme_id = "obsidian"
+        self._theme_id = _default_theme_for_app_mode(self._app_mode)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 4, 6, 4)
@@ -1029,17 +1197,19 @@ class FloatingPillWidget(QWidget):
         inner = QHBoxLayout(self._shell)
         inner.setContentsMargins(14, 0, 12, 0)
         inner.setSpacing(8)
-        default_lbl = "● 微信+QQ待办 · 0" if self._app_mode == "hybrid" else "● 微信待办 · 0"
+        default_lbl = (
+            "● 微信+QQ+企微 · 0"
+            if self._app_mode == "hybrid"
+            else ("● 企微待办 · 0" if self._app_mode == "wecom" else "● 微信待办 · 0")
+        )
         self._label = QLabel(default_lbl)
         self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         inner.addWidget(self._label)
         layout.addWidget(self._shell)
-        self.set_theme("obsidian")
+        self.set_theme(self._theme_id)
 
     def set_theme(self, theme_id: str) -> None:
-        tid = str(theme_id or "obsidian").strip().lower()
-        if tid not in _THEME_PALETTES:
-            tid = "obsidian"
+        tid = _normalize_theme_id(theme_id, default=_default_theme_for_app_mode(self._app_mode))
         self._theme_id = tid
         pill_styles = {
             "obsidian": (
@@ -1067,6 +1237,11 @@ class FloatingPillWidget(QWidget):
                 "rgba(186,230,253,135)",
                 "#ffffff",
             ),
+            "wecom-indigo": (
+                "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0f172a, stop:0.55 #2563eb, stop:1 #38bdf8)",
+                "rgba(219,234,254,150)",
+                "#ffffff",
+            ),
         }
         bg, border, fg = pill_styles.get(tid, pill_styles["obsidian"])
         self._shell.setStyleSheet(
@@ -1080,7 +1255,11 @@ class FloatingPillWidget(QWidget):
         self._todo_count = max(0, int(count))
         if self._app_mode == "hybrid":
             self._label.setText(
-                f"● 微信+QQ待办 · {self._todo_count}" if self._todo_count > 0 else "✓ 微信+QQ待办 · 0"
+                f"● 微信+QQ+企微 · {self._todo_count}" if self._todo_count > 0 else "✓ 微信+QQ+企微 · 0"
+            )
+        elif self._app_mode == "wecom":
+            self._label.setText(
+                f"● 企微待办 · {self._todo_count}" if self._todo_count > 0 else "✓ 企微待办 · 0"
             )
         else:
             self._label.setText(f"● 微信待办 · {self._todo_count}" if self._todo_count > 0 else "✓ 待办已清空")
@@ -1152,8 +1331,8 @@ class FloatingMiniWidget(QWidget):
             self._state_path = WIDGET_UI_STATE_PATH
 
         saved = load_widget_ui_state(self._state_path)
-        saved_theme = str(saved.get("theme") or "obsidian").strip().lower()
-        self._theme_id: str = saved_theme if saved_theme in _THEME_PALETTES else "obsidian"
+        default_theme = _default_theme_for_app_mode(self._app_mode)
+        self._theme_id: str = _normalize_theme_id(saved.get("theme"), default=default_theme)
         self._zoom: float = max(
             self.ZOOM_MIN,
             min(self.ZOOM_MAX, round(float(saved.get("zoom") or 1.0), 2)),
@@ -1175,7 +1354,11 @@ class FloatingMiniWidget(QWidget):
         self._resize_start_global: QPoint | None = None
         self._resize_start_geo: QRect | None = None
 
-        win_title = "微信 + QQ 待办 · 桌面小浮窗" if self._app_mode == "hybrid" else "微信实时待办 · 桌面小浮窗"
+        win_title = (
+            "微信 + QQ + 企微 待办 · 桌面小浮窗"
+            if self._app_mode == "hybrid"
+            else ("企业微信实时待办 · 桌面小浮窗" if self._app_mode == "wecom" else "微信实时待办 · 桌面小浮窗")
+        )
         self.setWindowTitle(win_title)
         self.setWindowIcon(make_app_icon())
         self.setWindowFlags(
@@ -1218,7 +1401,11 @@ class FloatingMiniWidget(QWidget):
 
         title_col = QVBoxLayout()
         title_col.setSpacing(1)
-        self._title_lbl = QLabel("微信 + QQ 待办" if self._app_mode == "hybrid" else "微信实时待办")
+        self._title_lbl = QLabel(
+            "微信 + QQ + 企微 待办"
+            if self._app_mode == "hybrid"
+            else ("企业微信实时待办" if self._app_mode == "wecom" else "微信实时待办")
+        )
         self._title_lbl.setObjectName("BrandTitle")
         self._sub_lbl = QLabel("0/0 已完成")
         self._sub_lbl.setObjectName("BrandSub")
@@ -1330,12 +1517,12 @@ class FloatingMiniWidget(QWidget):
 
         shell_lay.addWidget(filter_wrap)
 
-        # Source Platform filter pills (`全部 (N)` | `微信 (N)` | `QQ (N)` | `手动 (N)`)
+        # Source Platform filter pills (`全部 (N)` | `微信 (N)` | `QQ (N)` | `企微 (N)` | `手动 (N)`)
         plat_wrap = QWidget()
         plat_wrap.setObjectName("PlatformBar")
         pl = QHBoxLayout(plat_wrap)
-        pl.setContentsMargins(12, 0, 12, 6)
-        pl.setSpacing(5)
+        pl.setContentsMargins(10, 0, 10, 6)
+        pl.setSpacing(4)
         self._platform_btns: dict[str, QPushButton] = {}
         for pkey, plabel in PLATFORM_FILTER_OPTIONS:
             pb = QPushButton(f"{plabel} (0)")
@@ -1378,11 +1565,21 @@ class FloatingMiniWidget(QWidget):
         foot_lay.setContentsMargins(10, 9, 6, 9)
         foot_lay.setSpacing(6)
 
-        sync_idle_txt = "双源同步" if self._app_mode == "hybrid" else "立即巡检"
+        sync_idle_txt = (
+            "三端同步"
+            if self._app_mode == "hybrid"
+            else ("企微同步" if self._app_mode == "wecom" else "立即巡检")
+        )
         self._patrol_btn = QPushButton(sync_idle_txt)
         self._patrol_btn.setProperty("primary", True)
         self._patrol_btn.setToolTip(
-            "立即同步微信 + QQ 最新消息并提炼待办" if self._app_mode == "hybrid" else "立即离线 AI 巡检最新微信消息"
+            "立即同步微信 + QQ + 企业微信最新消息并提炼待办"
+            if self._app_mode == "hybrid"
+            else (
+                "立即同步企业微信只读源并提炼待办"
+                if self._app_mode == "wecom"
+                else "立即离线 AI 巡检最新微信消息"
+            )
         )
         self._patrol_btn.clicked.connect(self.request_patrol.emit)
         foot_lay.addWidget(self._patrol_btn)
@@ -1391,6 +1588,11 @@ class FloatingMiniWidget(QWidget):
         self._rescan_btn.setToolTip("重新扫描最近 3 小时聊天消息（自动去重，补抓漏掉的约定）")
         self._rescan_btn.clicked.connect(self.request_rescan.emit)
         foot_lay.addWidget(self._rescan_btn)
+
+        self._wecom_paste_btn = QPushButton("企微粘贴")
+        self._wecom_paste_btn.setToolTip("粘贴复制的企业微信群通知或聊天记录，一键提纯为「企微」待办（零管理员权限）")
+        self._wecom_paste_btn.clicked.connect(self._open_wecom_paste_dialog)
+        foot_lay.addWidget(self._wecom_paste_btn)
 
         foot_lay.addStretch(1)
 
@@ -1456,9 +1658,7 @@ class FloatingMiniWidget(QWidget):
         save_widget_ui_state(state, self._state_path)
 
     def set_theme(self, theme_id: str) -> None:
-        tid = str(theme_id or "obsidian").strip().lower()
-        if tid not in _THEME_PALETTES:
-            tid = "obsidian"
+        tid = _normalize_theme_id(theme_id, default=_default_theme_for_app_mode(self._app_mode))
         self._theme_id = tid
         self._ring.set_theme(tid)
         qss = build_theme_qss(tid)
@@ -1548,7 +1748,11 @@ class FloatingMiniWidget(QWidget):
     def set_patrol_busy(self, busy: bool) -> None:
         self._patrol_btn.setEnabled(not busy)
         self._rescan_btn.setEnabled(not busy)
-        idle_txt = "双源同步" if self._app_mode == "hybrid" else "立即巡检"
+        idle_txt = (
+            "三端同步"
+            if self._app_mode == "hybrid"
+            else ("企微同步" if self._app_mode == "wecom" else "立即巡检")
+        )
         self._patrol_btn.setText("同步中..." if busy else idle_txt)
 
     def _toggle_pin(self) -> None:
@@ -1604,6 +1808,33 @@ class FloatingMiniWidget(QWidget):
         )
         self.data_changed.emit()
 
+    def ingest_wecom_pasted_text(
+        self,
+        raw_text: str,
+        *,
+        chat_name: str = "企业微信消息",
+        use_llm: bool = True,
+    ) -> dict[str, Any]:
+        res = ingest_wecom_text(
+            raw_text,
+            store=self.store,
+            chat_name=chat_name,
+            use_llm=use_llm,
+        )
+        if res.get("ok") and res.get("summary"):
+            self._banner.setText(f"● {res['summary']}")
+        if res.get("added_count"):
+            self.data_changed.emit()
+        return res
+
+    def _open_wecom_paste_dialog(self) -> None:
+        cb = QApplication.clipboard()
+        clip_txt = cb.text().strip() if cb is not None else ""
+        dlg = WeComPasteDialog(self, initial_text=clip_txt if len(clip_txt) <= 4000 else "")
+        dlg.setStyleSheet(build_theme_qss(self._theme_id))
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.raw_text():
+            self.ingest_wecom_pasted_text(dlg.raw_text(), chat_name=dlg.chat_name())
+
     def _clear_done(self) -> None:
         self.store.clear_completed_tasks()
         self.data_changed.emit()
@@ -1641,7 +1872,7 @@ class FloatingMiniWidget(QWidget):
         else:
             status_bucket = all_tasks
 
-        plat_counts = {"all": len(status_bucket), "wechat": 0, "qq": 0, "manual": 0}
+        plat_counts = {"all": len(status_bucket), "wechat": 0, "qq": 0, "wecom": 0, "manual": 0}
         for t in status_bucket:
             plat = normalize_source_platform(
                 getattr(t, "source_platform", None),
@@ -1657,7 +1888,15 @@ class FloatingMiniWidget(QWidget):
             l = logs[0]
             self._banner.setText(f"● {l.agent_name} · {l.synced_at[5:16]}：{l.summary}")
         else:
-            ready_txt = "● 已就绪 · 微信 + QQ 双源本地实时同步" if self._app_mode == "hybrid" else "● 已就绪 · 本地微信待办实时同步"
+            ready_txt = (
+                "● 已就绪 · 微信 + QQ + 企微 三端本地实时同步"
+                if self._app_mode == "hybrid"
+                else (
+                    "● 已就绪 · 企业微信只读待办实时同步（支持粘贴提纯）"
+                    if self._app_mode == "wecom"
+                    else "● 已就绪 · 本地微信待办实时同步"
+                )
+            )
             self._banner.setText(ready_txt)
 
         if self._platform_filter != "all":
@@ -1912,8 +2151,8 @@ class DesktopMainWindow(QMainWindow):
         else:
             self._state_path = WIDGET_UI_STATE_PATH
         saved_ui = load_widget_ui_state(self._state_path)
-        saved_theme = str(saved_ui.get("theme") or "obsidian").strip().lower()
-        self._theme_id = saved_theme if saved_theme in _THEME_PALETTES else "obsidian"
+        default_theme = _default_theme_for_app_mode(self._app_mode)
+        self._theme_id = _normalize_theme_id(saved_ui.get("theme"), default=default_theme)
         self._provider_drafts: dict[str, dict[str, str]] = {}
         self._active_cfg_backend = "ollama"
         self._cfg_dirty = False
@@ -1924,6 +2163,7 @@ class DesktopMainWindow(QMainWindow):
         self._llm_test_thread: LLMConnectionTestWorkerThread | None = None
         self._llm_models_thread: LLMModelListWorkerThread | None = None
         self._qq_test_thread: QQSourceTestWorkerThread | None = None
+        self._wecom_test_thread: WeComSourceTestWorkerThread | None = None
         self._update_check_thread: UpdateCheckWorkerThread | None = None
         self._update_apply_thread: UpdateApplyWorkerThread | None = None
         self._latest_update_info: dict[str, Any] | None = None
@@ -1931,8 +2171,15 @@ class DesktopMainWindow(QMainWindow):
         self._platform_filter = "all"
         self._sort_mode = "time"
         is_hybrid = self._app_mode == "hybrid"
+        is_wecom = self._app_mode == "wecom"
         self.setWindowTitle(
-            f"微信 + QQ 待办工作台 · v{APP_VERSION[:3]}" if is_hybrid else "微信实时待办 · 桌面工作台"
+            f"微信 + QQ + 企微 待办工作台 · v{APP_VERSION[:3]}"
+            if is_hybrid
+            else (
+                f"企业微信实时待办 · 桌面工作台 v{APP_VERSION[:3]}"
+                if is_wecom
+                else "微信实时待办 · 桌面工作台"
+            )
         )
         self.setWindowIcon(make_app_icon())
         self.resize(1160, 760)
@@ -1960,10 +2207,16 @@ class DesktopMainWindow(QMainWindow):
         brand_row.addWidget(icon_lbl)
         b_col = QVBoxLayout()
         b_col.setSpacing(1)
-        b_t = QLabel("微信+QQ待办" if is_hybrid else "微信待办助手")
+        b_t = QLabel(
+            "微信+QQ+企微" if is_hybrid else ("企业微信待办" if is_wecom else "微信待办助手")
+        )
         b_t.setObjectName("BrandTitle")
         b_t.setStyleSheet("font-size: 15px; font-weight: 800;")
-        b_s = QLabel(f"HYBRID · v{APP_VERSION}" if is_hybrid else "PURE TODO SYNC")
+        b_s = QLabel(
+            f"3-IN-1 · v{APP_VERSION}"
+            if is_hybrid
+            else (f"WECOM · v{APP_VERSION}" if is_wecom else "PURE TODO SYNC")
+        )
         b_s.setObjectName("BrandSub")
         b_s.setStyleSheet("font-size: 10px; font-weight: 700; letter-spacing: 0.6px;")
         b_col.addWidget(b_t)
@@ -1974,7 +2227,7 @@ class DesktopMainWindow(QMainWindow):
 
         nav_labels = (
             "日常待办",
-            "双源同步与 AI" if is_hybrid else "微信同步与 AI",
+            "三端同步与 AI" if is_hybrid else ("企微同步与 AI" if is_wecom else "微信同步与 AI"),
         )
         self._nav_btns: list[QPushButton] = []
         for idx, text in enumerate(nav_labels):
@@ -2009,11 +2262,19 @@ class DesktopMainWindow(QMainWindow):
         t_lay.addWidget(self._theme_combo)
         sb_lay.addWidget(theme_card)
 
-        self._side_sync_btn = QPushButton("立即双源同步" if is_hybrid else "立即同步微信")
+        self._side_sync_btn = QPushButton(
+            "立即三端同步" if is_hybrid else ("立即同步企微" if is_wecom else "立即同步微信")
+        )
         self._side_sync_btn.setProperty("primary", True)
         self._side_sync_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._side_sync_btn.setToolTip(
-            "立即同步本地微信 + QQ 最新消息并提取待办" if is_hybrid else "立即读取本地最新微信消息并提取待办"
+            "立即同步本地微信 + QQ + 企业微信最新消息并提取待办"
+            if is_hybrid
+            else (
+                "立即同步企业微信只读源并提取待办"
+                if is_wecom
+                else "立即读取本地最新微信消息并提取待办"
+            )
         )
         self._side_sync_btn.clicked.connect(self.request_patrol.emit)
         sb_lay.addWidget(self._side_sync_btn)
@@ -2120,9 +2381,7 @@ class DesktopMainWindow(QMainWindow):
             )
 
     def set_theme(self, theme_id: str, *, persist: bool = True) -> None:
-        tid = str(theme_id or "obsidian").strip().lower()
-        if tid not in _THEME_PALETTES:
-            tid = "obsidian"
+        tid = _normalize_theme_id(theme_id, default=_default_theme_for_app_mode(self._app_mode))
         self._theme_id = tid
         idx = self._theme_combo.findData(tid)
         if idx >= 0 and self._theme_combo.currentIndex() != idx:
@@ -2155,14 +2414,27 @@ class DesktopMainWindow(QMainWindow):
 
         # Top header
         is_hybrid = self._app_mode == "hybrid"
+        is_wecom = self._app_mode == "wecom"
         top = QHBoxLayout()
-        h_lbl = QLabel("微信 + QQ 待办中心" if is_hybrid else "微信待办同步中心")
+        h_lbl = QLabel(
+            "微信 + QQ + 企微 待办中心"
+            if is_hybrid
+            else ("企业微信待办同步中心" if is_wecom else "微信待办同步中心")
+        )
         h_lbl.setObjectName("PageHeading")
         h_lbl.setStyleSheet("font-size: 21px; font-weight: 800;")
         top.addWidget(h_lbl)
         top.addStretch(1)
 
-        self._main_patrol_btn = QPushButton("立即双源同步" if is_hybrid else "立即同步微信")
+        self._main_wecom_paste_btn = QPushButton("粘贴/导入企微消息提纯")
+        self._main_wecom_paste_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._main_wecom_paste_btn.setToolTip("零管理员权限：粘贴复制的企业微信群消息或通知，一键 AI 提纯生成「企微」待办")
+        self._main_wecom_paste_btn.clicked.connect(self._open_wecom_paste_dialog)
+        top.addWidget(self._main_wecom_paste_btn)
+
+        self._main_patrol_btn = QPushButton(
+            "立即三端同步" if is_hybrid else ("立即同步企微" if is_wecom else "立即同步微信")
+        )
         self._main_patrol_btn.setProperty("primary", True)
         self._main_patrol_btn.clicked.connect(self.request_patrol.emit)
         top.addWidget(self._main_patrol_btn)
@@ -2273,7 +2545,9 @@ class DesktopMainWindow(QMainWindow):
             plat_bar.addWidget(pb)
         plat_bar.addStretch(1)
         self._m_source_hint = QLabel(
-            "微信 + QQ 双源统一聚合 · 独立容错" if self._app_mode == "hybrid" else "本地微信待办单源视图"
+            "微信 + QQ + 企微 三端统一聚合 · 独立容错"
+            if self._app_mode == "hybrid"
+            else ("企业微信只读待办视图（支持粘贴提纯）" if self._app_mode == "wecom" else "本地微信待办单源视图")
         )
         self._m_source_hint.setObjectName("MutedLabel")
         self._m_source_hint.setStyleSheet("font-size: 11.5px;")
@@ -2315,6 +2589,7 @@ class DesktopMainWindow(QMainWindow):
 
     def _build_ai_page(self) -> QWidget:
         is_hybrid = self._app_mode == "hybrid"
+        is_wecom = self._app_mode == "wecom"
         page_scroll = QScrollArea()
         page_scroll.setWidgetResizable(True)
         page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -2326,14 +2601,22 @@ class DesktopMainWindow(QMainWindow):
         lay.setContentsMargins(24, 18, 24, 20)
         lay.setSpacing(12)
 
-        h = QLabel("双源同步与 AI 模型配置" if is_hybrid else "微信同步 & AI 模型配置")
+        h = QLabel(
+            "三端同步与 AI 模型配置"
+            if is_hybrid
+            else ("企业微信同步与 AI 模型配置" if is_wecom else "微信同步 & AI 模型配置")
+        )
         h.setObjectName("PageHeading")
         h.setStyleSheet("font-size: 20px; font-weight: 800;")
         lay.addWidget(h)
         sub_h = QLabel(
-            "微信 4.x + QQNT 双源本地只读同步 · 自由切换 Ollama / LM Studio / DeepSeek / OpenAI 兼容 API · 内置 GitHub 安全更新"
+            "微信 4.x + QQNT + 企业微信 三端本地只读同步 · 自由切换 Ollama / LM Studio / DeepSeek / OpenAI 兼容 API · 内置 GitHub 安全更新"
             if is_hybrid
-            else "本地微信只读解码 · 自由切换本地模型 (Ollama / LM Studio) 与 DeepSeek / OpenAI 兼容 API"
+            else (
+                "企业微信回调网关 / 导出目录 / 本地只读 / 零权限粘贴提纯 · 自由切换本地模型或云端 API"
+                if is_wecom
+                else "本地微信只读解码 · 自由切换本地模型 (Ollama / LM Studio) 与 DeepSeek / OpenAI 兼容 API"
+            )
         )
         sub_h.setObjectName("MutedLabel")
         sub_h.setStyleSheet("font-size: 12px;")
@@ -2506,7 +2789,7 @@ class DesktopMainWindow(QMainWindow):
 
         hdr = QHBoxLayout()
         hdr.setSpacing(10)
-        sec_lbl = QLabel("2. QQ 双源同步配置（本地只读 · 独立容错）")
+        sec_lbl = QLabel("2. QQ & 企业微信多源同步配置（本地只读 · 独立容错）")
         sec_lbl.setObjectName("BrandTitle")
         sec_lbl.setStyleSheet("font-size: 14px; font-weight: 800;")
         hdr.addWidget(sec_lbl)
@@ -2523,6 +2806,12 @@ class DesktopMainWindow(QMainWindow):
         self._qq_enabled_chk.setCursor(Qt.CursorShape.PointingHandCursor)
         self._qq_enabled_chk.stateChanged.connect(self._on_hybrid_field_edited)
         hdr.addWidget(self._qq_enabled_chk)
+
+        self._wecom_enabled_chk = QCheckBox("启用企微同步")
+        self._wecom_enabled_chk.setChecked(True)
+        self._wecom_enabled_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._wecom_enabled_chk.stateChanged.connect(self._on_hybrid_field_edited)
+        hdr.addWidget(self._wecom_enabled_chk)
         ql.addLayout(hdr)
 
         row_mode = QHBoxLayout()
@@ -2632,12 +2921,72 @@ class DesktopMainWindow(QMainWindow):
         self._qq_import_btn.clicked.connect(lambda: self.import_qq_store())
         row_act.addWidget(self._qq_import_btn)
 
-        self._qq_save_btn = QPushButton("保存 QQ 配置")
+        self._qq_save_btn = QPushButton("保存多源配置")
         self._qq_save_btn.setProperty("primary", True)
         self._qq_save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._qq_save_btn.clicked.connect(self._save_hybrid_cfg)
         row_act.addWidget(self._qq_save_btn)
         ql.addLayout(row_act)
+
+        # WeCom (企业微信) read-only source controls
+        wecom_div = QLabel("企业微信（WeCom）只读数据源配置：")
+        wecom_div.setObjectName("SectionHeading")
+        wecom_div.setStyleSheet("font-size: 12.5px; font-weight: 700; margin-top: 4px;")
+        ql.addWidget(wecom_div)
+
+        row_wc_mode = QHBoxLayout()
+        row_wc_mode.setSpacing(8)
+        wm_lbl = QLabel("企微模式：")
+        wm_lbl.setFixedWidth(74)
+        row_wc_mode.addWidget(wm_lbl)
+        self._wecom_mode_combo = QComboBox()
+        self._wecom_mode_combo.setMinimumHeight(34)
+        for code, label in WECOM_SOURCE_MODE_OPTIONS:
+            self._wecom_mode_combo.addItem(label, code)
+        self._wecom_mode_combo.currentIndexChanged.connect(self._on_hybrid_field_edited)
+        row_wc_mode.addWidget(self._wecom_mode_combo, 1)
+
+        row_wc_mode.addWidget(QLabel("回调端口："))
+        self._wecom_port_spin = QSpinBox()
+        self._wecom_port_spin.setRange(1024, 65535)
+        self._wecom_port_spin.setValue(18796)
+        self._wecom_port_spin.setMinimumWidth(92)
+        self._wecom_port_spin.setMinimumHeight(34)
+        self._wecom_port_spin.valueChanged.connect(self._on_hybrid_field_edited)
+        row_wc_mode.addWidget(self._wecom_port_spin)
+        ql.addLayout(row_wc_mode)
+
+        row_wc_drop = QHBoxLayout()
+        row_wc_drop.setSpacing(8)
+        wd_lbl = QLabel("导出目录：")
+        wd_lbl.setFixedWidth(74)
+        row_wc_drop.addWidget(wd_lbl)
+        self._wecom_drop_dir = QLineEdit()
+        self._wecom_drop_dir.setMinimumHeight(34)
+        self._wecom_drop_dir.setPlaceholderText("留空使用默认 wecom_drop/（可拖入企微 .txt/.json/.jsonl 导出文件）")
+        self._wecom_drop_dir.textChanged.connect(self._on_hybrid_field_edited)
+        row_wc_drop.addWidget(self._wecom_drop_dir, 1)
+
+        self._wecom_test_btn = QPushButton("检测企微源")
+        self._wecom_test_btn.setMinimumHeight(34)
+        self._wecom_test_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._wecom_test_btn.clicked.connect(self._start_test_wecom_source)
+        row_wc_drop.addWidget(self._wecom_test_btn)
+
+        self._wecom_cfg_paste_btn = QPushButton("粘贴企微消息提纯")
+        self._wecom_cfg_paste_btn.setMinimumHeight(34)
+        self._wecom_cfg_paste_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._wecom_cfg_paste_btn.clicked.connect(self._open_wecom_paste_dialog)
+        row_wc_drop.addWidget(self._wecom_cfg_paste_btn)
+        ql.addLayout(row_wc_drop)
+
+        self._wecom_status_lbl = QLabel(
+            "企微状态：支持官方回调网关 (127.0.0.1:18796)、wecom_drop/ 文件导入与零权限粘贴提纯。"
+        )
+        self._wecom_status_lbl.setObjectName("MutedLabel")
+        self._wecom_status_lbl.setWordWrap(True)
+        self._wecom_status_lbl.setStyleSheet("font-size: 12px;")
+        ql.addWidget(self._wecom_status_lbl)
         return card
 
     def _build_updater_card(self) -> QFrame:
@@ -3053,8 +3402,11 @@ class DesktopMainWindow(QMainWindow):
                 key_tag = "🔑已配置密钥" if eff.get("api_key") else "⚠未配置密钥"
                 engine_part = f"自定义 API ({model_tag}) · {key_tag}"
             patrol_status = f"{engine_part} · 静默 {qs:02d}:00–{qe:02d}:00"
+        wc_port = int(self._wecom_port_spin.value()) if hasattr(self, "_wecom_port_spin") else 18796
+        ok_wecom_cb = _check_local_http(f"http://127.0.0.1:{wc_port}/health", timeout=0.4)
         self._svc_status_lbl.setText(
-            f"实时状态：本地微信只读解码(5200) {'🟢在线' if ok_5200 else '🔴未启动'}   |   {patrol_status}"
+            f"实时状态：本地微信只读解码(5200) {'🟢在线' if ok_5200 else '🔴未启动'}   |   "
+            f"企微回调({wc_port}) {'🟢在线' if ok_wecom_cb else '🟡按需/粘贴可用'}   |   {patrol_status}"
         )
 
     # ── QQ Dual-Source Config & Import Handlers ─────────────────────────────
@@ -3081,6 +3433,7 @@ class DesktopMainWindow(QMainWindow):
         try:
             self._wechat_enabled_chk.setChecked(bool(cfg.get("wechat_enabled", True)))
             self._qq_enabled_chk.setChecked(bool(cfg.get("qq_enabled", True)))
+            self._wecom_enabled_chk.setChecked(bool(cfg.get("wecom_enabled", True)))
             mode = str(cfg.get("qq_source_mode") or "auto").strip().lower()
             idx = self._qq_mode_combo.findData(mode)
             if idx >= 0:
@@ -3089,6 +3442,12 @@ class DesktopMainWindow(QMainWindow):
             self._qq_db_key.setText(str(cfg.get("qq_db_key") or ""))
             self._qq_onebot_url.setText(str(cfg.get("qq_onebot_url") or "http://127.0.0.1:3000"))
             self._qq_onebot_token.setText(str(cfg.get("qq_onebot_token") or ""))
+            wc_mode = str(cfg.get("wecom_source_mode") or "auto").strip().lower()
+            wc_idx = self._wecom_mode_combo.findData(wc_mode)
+            if wc_idx >= 0:
+                self._wecom_mode_combo.setCurrentIndex(wc_idx)
+            self._wecom_port_spin.setValue(int(cfg.get("wecom_callback_port") or 18796))
+            self._wecom_drop_dir.setText(str(cfg.get("wecom_drop_dir") or ""))
             self._upd_auto_chk.setChecked(bool(cfg.get("auto_check_updates", True)))
             self._hybrid_cfg_loaded_once = True
             self._hybrid_cfg_dirty = False
@@ -3102,11 +3461,15 @@ class DesktopMainWindow(QMainWindow):
             {
                 "wechat_enabled": bool(self._wechat_enabled_chk.isChecked()),
                 "qq_enabled": bool(self._qq_enabled_chk.isChecked()),
+                "wecom_enabled": bool(self._wecom_enabled_chk.isChecked()),
                 "qq_source_mode": str(self._qq_mode_combo.currentData() or "auto"),
                 "qq_db_path": self._qq_db_path.text().strip(),
                 "qq_db_key": self._qq_db_key.text().strip(),
                 "qq_onebot_url": self._qq_onebot_url.text().strip() or "http://127.0.0.1:3000",
                 "qq_onebot_token": self._qq_onebot_token.text().strip(),
+                "wecom_source_mode": str(self._wecom_mode_combo.currentData() or "auto"),
+                "wecom_callback_port": int(self._wecom_port_spin.value()),
+                "wecom_drop_dir": self._wecom_drop_dir.text().strip(),
                 "auto_check_updates": bool(self._upd_auto_chk.isChecked()),
             }
         )
@@ -3118,8 +3481,9 @@ class DesktopMainWindow(QMainWindow):
         self._hybrid_cfg_dirty = False
         self._hybrid_cfg_loaded_once = True
         self._qq_cfg_msg.setText(
-            f"已保存双源配置：微信={'开启' if cfg['wechat_enabled'] else '关闭'}，"
-            f"QQ={'开启' if cfg['qq_enabled'] else '关闭'}（模式={cfg['qq_source_mode']}）。"
+            f"已保存多源配置：微信={'开启' if cfg['wechat_enabled'] else '关闭'}，"
+            f"QQ={'开启' if cfg['qq_enabled'] else '关闭'}（{cfg['qq_source_mode']}），"
+            f"企微={'开启' if cfg['wecom_enabled'] else '关闭'}（{cfg['wecom_source_mode']}）。"
         )
         return cfg
 
@@ -3172,6 +3536,53 @@ class DesktopMainWindow(QMainWindow):
             self._qq_cfg_msg.setText(f"QQ 数据源连接正常：{msg or '只读校验通过'}")
         else:
             self._qq_cfg_msg.setText(f"QQ 数据源检测失败：{msg or '请检查数据库路径/密钥或 OneBot 服务'}")
+
+    def _start_test_wecom_source(self) -> None:
+        if self._wecom_test_thread and self._wecom_test_thread.isRunning():
+            return
+        hcfg = self._collect_hybrid_cfg()
+        self._wecom_test_btn.setEnabled(False)
+        self._wecom_status_lbl.setText(f"正在检测企业微信只读源（模式={hcfg['wecom_source_mode']}）...")
+        self._wecom_test_thread = WeComSourceTestWorkerThread(hcfg, parent=self)
+        self._wecom_test_thread.finished_result.connect(self._on_wecom_test_finished)
+        self._wecom_test_thread.start()
+
+    def _on_wecom_test_finished(self, res: dict[str, Any]) -> None:
+        self._wecom_test_btn.setEnabled(True)
+        msg = str(res.get("message") or res.get("error") or "").strip()
+        if res.get("ok"):
+            self._wecom_status_lbl.setText(f"企微数据源就绪：{msg or '只读校验通过'}")
+        else:
+            self._wecom_status_lbl.setText(f"企微数据源提示：{msg or '可直接粘贴企微消息提纯，或启动企微回调只读网关'}")
+
+    def ingest_wecom_pasted_text(
+        self,
+        raw_text: str,
+        *,
+        chat_name: str = "企业微信消息",
+        use_llm: bool = True,
+    ) -> dict[str, Any]:
+        wcfg = load_or_create_worker_config(config_path=self._get_worker_config_path())
+        res = ingest_wecom_text(
+            raw_text,
+            store=self.store,
+            chat_name=chat_name,
+            worker_cfg=wcfg,
+            use_llm=use_llm,
+        )
+        if hasattr(self, "_wecom_status_lbl") and res.get("summary"):
+            self._wecom_status_lbl.setText(str(res["summary"]))
+        if res.get("added_count"):
+            self.data_changed.emit()
+        return res
+
+    def _open_wecom_paste_dialog(self) -> None:
+        cb = QApplication.clipboard()
+        clip_txt = cb.text().strip() if cb is not None else ""
+        dlg = WeComPasteDialog(self, initial_text=clip_txt if len(clip_txt) <= 4000 else "")
+        dlg.setStyleSheet(build_theme_qss(self._theme_id))
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.raw_text():
+            self.ingest_wecom_pasted_text(dlg.raw_text(), chat_name=dlg.chat_name())
 
     def import_qq_store(self, qq_db_path: Path | None = None) -> int:
         target: Path | None = Path(qq_db_path) if qq_db_path is not None else None
@@ -3305,13 +3716,18 @@ class DesktopMainWindow(QMainWindow):
 
     def set_patrol_busy(self, busy: bool) -> None:
         is_hybrid = self._app_mode == "hybrid"
+        is_wecom = self._app_mode == "wecom"
         self._main_patrol_btn.setEnabled(not busy)
         self._side_sync_btn.setEnabled(not busy)
         self._main_rescan_btn.setEnabled(not busy)
         self._ai_run_btn.setEnabled(not busy)
-        idle_side = "立即双源同步" if is_hybrid else "立即同步微信"
+        idle_side = "立即三端同步" if is_hybrid else ("立即同步企微" if is_wecom else "立即同步微信")
         self._side_sync_btn.setText("同步中..." if busy else idle_side)
-        self._main_patrol_btn.setText("双源同步中..." if (busy and is_hybrid) else ("微信同步中..." if busy else idle_side))
+        self._main_patrol_btn.setText(
+            "三端同步中..."
+            if (busy and is_hybrid)
+            else ("企微同步中..." if (busy and is_wecom) else ("微信同步中..." if busy else idle_side))
+        )
         self._ai_run_btn.setText("同步中..." if busy else "立即同步一次")
 
     def _on_sort_changed(self, idx: int) -> None:
@@ -3390,7 +3806,7 @@ class DesktopMainWindow(QMainWindow):
         else:
             status_bucket = all_tasks
 
-        plat_counts = {"all": len(status_bucket), "wechat": 0, "qq": 0, "manual": 0}
+        plat_counts = {"all": len(status_bucket), "wechat": 0, "qq": 0, "wecom": 0, "manual": 0}
         for t in status_bucket:
             plat = normalize_source_platform(
                 getattr(t, "source_platform", None),
@@ -3569,7 +3985,12 @@ class DesktopTodoController:
             return
         tray = QSystemTrayIcon(make_app_icon())
         is_hybrid = self.app_mode == "hybrid"
-        tray.setToolTip("微信 + QQ 待办工作台 · 桌面软件与浮窗" if is_hybrid else "微信实时待办 · 桌面软件与浮窗")
+        is_wecom = self.app_mode == "wecom"
+        tray.setToolTip(
+            "微信 + QQ + 企微 待办工作台 · 桌面软件与浮窗"
+            if is_hybrid
+            else ("企业微信实时待办 · 桌面软件与浮窗" if is_wecom else "微信实时待办 · 桌面软件与浮窗")
+        )
         menu = QMenu()
         a_both = QAction("同时显示软件与小浮窗", menu)
         a_both.triggered.connect(self.show_both)
@@ -3581,7 +4002,12 @@ class DesktopTodoController:
         a_pill.triggered.connect(self.show_pill)
         a_recenter = QAction("居中找回软件与浮窗", menu)
         a_recenter.triggered.connect(self.recenter_windows)
-        a_patrol = QAction("立即同步微信+QQ待办" if is_hybrid else "立即同步微信待办", menu)
+        a_patrol = QAction(
+            "立即同步微信+QQ+企微待办"
+            if is_hybrid
+            else ("立即同步企业微信待办" if is_wecom else "立即同步微信待办"),
+            menu,
+        )
         a_patrol.triggered.connect(self.trigger_patrol)
         a_quit = QAction("退出", menu)
         a_quit.triggered.connect(QApplication.quit)
@@ -3706,7 +4132,12 @@ class DesktopTodoController:
         self.refresh_all()
         if self.tray is not None:
             is_hybrid = self.app_mode == "hybrid"
-            title = "微信 + QQ 双源同步" if is_hybrid else "微信待办同步"
+            is_wecom = self.app_mode == "wecom"
+            title = (
+                "微信 + QQ + 企微 三端同步"
+                if is_hybrid
+                else ("企业微信待办同步" if is_wecom else "微信待办同步")
+            )
             if res.get("ok"):
                 if res.get("summary"):
                     msg = str(res["summary"])
@@ -3734,9 +4165,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="desktop-todo-app")
     parser.add_argument(
         "--app",
-        choices=["hybrid", "wechat"],
+        choices=["hybrid", "wechat", "wecom"],
         default=_normalize_app_mode(),
-        help="应用形态: hybrid(微信+QQ混合待办，默认) / wechat(经典纯微信待办)",
+        help="应用形态: hybrid(微信+QQ+企微三端混合待办，默认) / wechat(经典纯微信待办) / wecom(企业微信待办)",
     )
     parser.add_argument(
         "--mode",
@@ -3747,13 +4178,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-autostart-backend", action="store_true")
     args = parser.parse_args(argv)
 
-    if not args.no_autostart_backend:
+    if not args.no_autostart_backend and args.app != "wecom":
         ensure_background_wechat_service()
 
     app = QApplication.instance() or QApplication(sys.argv)
-    app.setApplicationName("微信 + QQ 待办工作台" if args.app == "hybrid" else "微信实时待办助手")
+    app.setApplicationName(
+        "微信 + QQ + 企微 待办工作台"
+        if args.app == "hybrid"
+        else ("企业微信实时待办助手" if args.app == "wecom" else "微信实时待办助手")
+    )
     app.setQuitOnLastWindowClosed(False)
-    saved_theme = str(load_widget_ui_state().get("theme") or "obsidian")
+    saved_theme = _normalize_theme_id(
+        load_widget_ui_state().get("theme"),
+        default=_default_theme_for_app_mode(args.app),
+    )
     app.setStyleSheet(build_theme_qss(saved_theme))
 
     controller = DesktopTodoController(app_mode=args.app)

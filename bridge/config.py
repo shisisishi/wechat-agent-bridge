@@ -193,6 +193,13 @@ class BridgeConfig:
         self.data.setdefault("wechat_db_watch_sessions", [])
         self.data.setdefault("wechat_db_max_sessions", 8)
         self.data.setdefault("wechat_db_initial_lookback_hours", 24)
+        self.data.setdefault("wecom_enabled", True)
+        self.data.setdefault("wecom_source_mode", "auto")  # auto | callback | local_db | uia | drop
+        self.data.setdefault("wecom_callback_host", "127.0.0.1")
+        self.data.setdefault("wecom_callback_port", 18796)
+        self.data.setdefault("wecom_drop_dir", str(Path.home() / ".wechat_agent_bridge" / "wecom_drop"))
+        self.data.setdefault("wecom_uia_enabled", False)
+        self.data.setdefault("wecom_clipboard_watch", False)
         self.data.setdefault("default_target_id", "antigravity_gui")
         self.data.setdefault("default_template_id", "summary_actions")
         self.data.setdefault("auto_open_on_share", True)

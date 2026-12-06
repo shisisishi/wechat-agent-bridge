@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>WeChat + QQ Agent Bridge v3.0 — 微信 + QQ 混合待办助手 · 官方宣传视频</title>
-  <meta name="description" content="微信群 + QQ 群再多，也不怕漏事。100% 本地开源 Windows 微信 + QQ 双源待办工作台，单仓三形态自由切换、纯本地只读不登账号、5 套同步皮肤、内置 GitHub 一键检测与安全更新。" />
+  <title>WeChat + QQ + WeCom Agent Bridge v3.1 — 微信 + QQ + 企业微信三端融合待办助手</title>
+  <meta name="description" content="微信群、QQ 群、企业微信群再多，也不怕漏事。100% 本地开源 Windows 三端融合待办工作台，四形态自由切换、全平台合规只读、6 套高定皮肤含企微靛蓝、附保姆级手动部署手册与跨电脑 AI Agent 一键部署提示词。" />
   <style>
     :root {
       --bg: #060a12;
@@ -13,20 +13,23 @@
       --border: rgba(255, 255, 255, 0.11);
       --border-hi: rgba(16, 185, 129, 0.48);
       --border-qq: rgba(56, 189, 248, 0.45);
+      --border-wecom: rgba(37, 99, 235, 0.55);
       --text: #f1f5f9;
       --muted: #94a3b8;
       --accent: #10b981;
       --accent-2: #34d399;
       --qq: #38bdf8;
-      --qq-deep: #0284c7;
+      --wecom: #60a5fa;
+      --wecom-deep: #2563eb;
     }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
       padding: 0;
       background:
-        radial-gradient(1100px 620px at 18% -10%, rgba(16, 185, 129, 0.16), transparent 60%),
-        radial-gradient(1000px 580px at 88% 0%, rgba(56, 189, 248, 0.16), transparent 60%),
+        radial-gradient(1100px 620px at 16% -10%, rgba(16, 185, 129, 0.16), transparent 60%),
+        radial-gradient(960px 580px at 56% -12%, rgba(37, 99, 235, 0.18), transparent 60%),
+        radial-gradient(1000px 580px at 90% 0%, rgba(56, 189, 248, 0.15), transparent 60%),
         var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -92,15 +95,19 @@
       background: var(--qq);
       box-shadow: 0 0 10px var(--qq);
     }
+    .dot.wecom {
+      background: var(--wecom-deep);
+      box-shadow: 0 0 10px var(--wecom);
+    }
     h1 {
       margin: 0;
-      font-size: clamp(24px, 3.2vw, 36px);
+      font-size: clamp(24px, 3.2vw, 35px);
       font-weight: 800;
       letter-spacing: -0.02em;
       line-height: 1.2;
     }
     h1 .grad {
-      background: linear-gradient(90deg, #34d399, #38bdf8);
+      background: linear-gradient(90deg, #34d399, #38bdf8, #60a5fa);
       -webkit-background-clip: text;
       background-clip: text;
       color: transparent;
@@ -127,6 +134,7 @@
     }
     .tag.em { border-color: rgba(16, 185, 129, 0.38); color: #6ee7b7; background: rgba(16, 185, 129, 0.10); }
     .tag.qq { border-color: rgba(56, 189, 248, 0.38); color: #7dd3fc; background: rgba(56, 189, 248, 0.10); }
+    .tag.wecom { border-color: rgba(59, 130, 246, 0.48); color: #93c5fd; background: rgba(37, 99, 235, 0.16); }
     .actions {
       display: flex;
       flex-wrap: wrap;
@@ -153,13 +161,22 @@
       background: var(--surface-hi);
     }
     .btn.primary {
-      background: linear-gradient(135deg, #10b981, #0ea5e9);
-      border-color: rgba(125, 211, 252, 0.55);
-      color: #031518;
+      background: linear-gradient(135deg, #10b981, #2563eb);
+      border-color: rgba(147, 197, 253, 0.55);
+      color: #f8fafc;
       font-weight: 700;
     }
     .btn.primary:hover {
-      background: linear-gradient(135deg, #34d399, #38bdf8);
+      background: linear-gradient(135deg, #34d399, #3b82f6);
+    }
+    .btn.wecom {
+      border-color: var(--border-wecom);
+      background: rgba(37, 99, 235, 0.18);
+      color: #dbeafe;
+    }
+    .btn.wecom:hover {
+      border-color: #60a5fa;
+      background: rgba(37, 99, 235, 0.30);
     }
     .qq-hero-card {
       background: linear-gradient(160deg, rgba(14, 165, 233, 0.14), rgba(15, 23, 36, 0.92) 55%);
@@ -194,6 +211,42 @@
       font-size: 12px;
       line-height: 1.5;
       color: #cbd5e1;
+    }
+    .quick-guides {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+    .guide-card {
+      background: linear-gradient(150deg, rgba(15, 23, 42, 0.92), rgba(15, 23, 36, 0.86));
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .guide-card.agent-card {
+      border-color: var(--border-wecom);
+      background: linear-gradient(150deg, rgba(37, 99, 235, 0.16), rgba(15, 23, 36, 0.92));
+    }
+    .guide-card h2 {
+      margin: 0 0 6px;
+      font-size: 16px;
+      color: var(--text);
+    }
+    .guide-card p {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.6;
+      color: var(--muted);
+    }
+    .guide-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
     }
     .stage {
       position: relative;
@@ -237,7 +290,7 @@
       border-radius: 50%;
       display: grid;
       place-items: center;
-      background: linear-gradient(135deg, rgba(16, 185, 129, 0.94), rgba(14, 165, 233, 0.94));
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.94), rgba(37, 99, 235, 0.94));
       box-shadow: 0 0 42px rgba(56, 189, 248, 0.55), 0 10px 30px rgba(0, 0, 0, 0.45);
       transition: transform 0.2s ease;
     }
@@ -250,7 +303,7 @@
       margin-left: 6px;
       border-style: solid;
       border-width: 16px 0 16px 26px;
-      border-color: transparent transparent transparent #031518;
+      border-color: transparent transparent transparent #f8fafc;
     }
     .play-caption {
       font-size: 14px;
@@ -397,36 +450,61 @@
       <div class="hero-main">
         <div class="brand">
           <div class="eyebrow">
-            <span class="dots"><span class="dot"></span><span class="dot qq"></span></span>
-            大一学生开源 · WeChat + QQ Agent Bridge v3.0 (40s · 1080p60)
+            <span class="dots"><span class="dot"></span><span class="dot qq"></span><span class="dot wecom"></span></span>
+            MIT 开源 · WeChat + QQ + WeCom Agent Bridge v3.1
           </div>
-          <h1><span class="grad">微信 + QQ</span> 混合待办，一个桌面全搞定</h1>
+          <h1><span class="grad">微信 + QQ + 企业微信</span> 三端融合待办，一个桌面全搞定</h1>
           <p class="subtitle">
-            单仓三形态任选（混合 / 纯微信 / 纯 QQ）· 纯本地只读不登账号 · 5 套同步皮肤与置顶浮窗 · 内置 GitHub 一键检测与安全更新
+            一仓四形态自由切换（三端融合 / 纯微信 / 纯 QQ / 纯企微）· 全平台合规只读不登账号 · 6 套高定皮肤新增「企微靛蓝」· 内置 GitHub 一键检测与安全更新
           </p>
         </div>
         <div class="pill-tags">
           <span class="tag em">微信 4.x 本地只读</span>
           <span class="tag qq">QQ nt_msg.db / 只读 OneBot</span>
-          <span class="tag">5 套同步皮肤</span>
+          <span class="tag wecom">企业微信 3 路线合规只读</span>
+          <span class="tag">6 套同步皮肤</span>
           <span class="tag">GitHub 一键安全更新</span>
-          <span class="tag">MIT 开源自由 DIY</span>
         </div>
         <div class="actions">
-          <a class="btn primary" href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.0.0" target="_blank" rel="noopener">下载 v3.0.0 Release</a>
+          <a class="btn primary" href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.1.0" target="_blank" rel="noopener">下载 v3.1.0 Release</a>
+          <a class="btn wecom" href="https://github.com/shisisishi/wechat-agent-bridge/blob/main/docs/AGENT_DEPLOY_PROMPTS.md" target="_blank" rel="noopener">🤖 换电脑 AI 一键部署提示词</a>
+          <a class="btn" href="https://github.com/shisisishi/wechat-agent-bridge/blob/main/docs/MANUAL_SETUP_GUIDE.md" target="_blank" rel="noopener">📖 保姆级手动部署指引</a>
           <a class="btn" href="https://github.com/shisisishi/wechat-agent-bridge" target="_blank" rel="noopener">GitHub 开源仓库</a>
-          <a class="btn" href="assets/promo_v3_40s_1080p60.mp4" download="wechat_qq_todo_v3_40s_1080p60.mp4">下载 40s 高清视频</a>
+          <a class="btn" href="assets/promo_v3_40s_1080p60.mp4" download="wechat_qq_wecom_todo_v3_40s_1080p60.mp4">下载 40s 高清视频</a>
         </div>
       </div>
 
       <aside class="qq-hero-card" aria-label="加入 QQ 交流群">
         <div class="qq-hero-badge">🐧 加入 QQ 交流群（Wechat-agent-bridge）</div>
         <img src="assets/qq_group_qr.jpg" alt="QQ 交流群 Wechat-agent-bridge 二维码" />
-        <p class="qq-hero-desc">欢迎扫码进群交流安装配置、反馈 Bug、分享 DIY 皮肤或一起提新需求！</p>
+        <p class="qq-hero-desc">欢迎扫码进群交流微信/QQ/企微配置、反馈 Bug、分享 DIY 皮肤或一起提新需求！</p>
       </aside>
     </section>
 
-    <section class="stage" aria-label="v3.0 官方宣传视频播放器">
+    <section class="quick-guides" aria-label="快速部署指引">
+      <div class="guide-card">
+        <div>
+          <h2>📖 保姆级手动部署指引（无需 AI 工具）</h2>
+          <p>5 分钟配齐 Windows Python 环境、Ollama 免费本地模型或 DeepSeek API、微信 / QQ / 企业微信 3 条合规只读路线（官方回调网关、导出拖拽、零管理员粘贴提纯）及排障对照表。</p>
+        </div>
+        <div class="guide-links">
+          <a class="btn" href="https://github.com/shisisishi/wechat-agent-bridge/blob/main/docs/MANUAL_SETUP_GUIDE.md" target="_blank" rel="noopener">阅读中文保姆级指引</a>
+          <a class="btn" href="https://github.com/shisisishi/wechat-agent-bridge/blob/main/docs/MANUAL_SETUP_GUIDE.en.md" target="_blank" rel="noopener">English Manual Guide</a>
+        </div>
+      </div>
+      <div class="guide-card agent-card">
+        <div>
+          <h2>🤖 换台电脑？复制提示词给 AI Agent 一键部署</h2>
+          <p>内置 6 套即拷即用提示词（万能一键部署、实习生零管理员企微、企微官方回调 + 内网穿透、三端融合全开、MCP 直连、报错自愈与 DIY 皮肤），支持 Claude Code / Cursor / Codex / Antigravity / Windsurf / Cline。</p>
+        </div>
+        <div class="guide-links">
+          <a class="btn wecom" href="https://github.com/shisisishi/wechat-agent-bridge/blob/main/docs/AGENT_DEPLOY_PROMPTS.md" target="_blank" rel="noopener">获取中文提示词大全</a>
+          <a class="btn" href="https://github.com/shisisishi/wechat-agent-bridge/blob/main/docs/AGENT_DEPLOY_PROMPTS.en.md" target="_blank" rel="noopener">English Agent Prompts</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="stage" aria-label="官方宣传视频播放器">
       <video
         id="promoVideo"
         src="assets/promo_v3_40s_1080p60.mp4"
@@ -437,33 +515,33 @@
       >
         你的浏览器暂不支持 HTML5 视频播放，请点击上方“下载 40s 高清视频”直接观看。
       </video>
-      <button id="playOverlay" class="play-overlay" type="button" aria-label="点击播放 v3.0 40 秒高清宣传视频">
+      <button id="playOverlay" class="play-overlay" type="button" aria-label="点击播放 40 秒高清宣传视频">
         <span class="play-circle"><span class="play-tri"></span></span>
-        <span class="play-caption">点击播放 · v3.0 微信 + QQ 合体 40s 1080p60 有声宣传片</span>
+        <span class="play-caption">点击播放 · 40s 1080p60 有声宣传片</span>
       </button>
     </section>
 
     <nav class="chapters" aria-label="视频章节快速跳转">
-      <button class="chip active" type="button" data-time="0"><span>00:00</span>微信+QQ 双群痛点</button>
-      <button class="chip" type="button" data-time="4.2"><span>00:04</span>双源本地只读 &amp; AI</button>
-      <button class="chip" type="button" data-time="11.2"><span>00:11</span>混合待办工作台</button>
-      <button class="chip" type="button" data-time="18.0"><span>00:18</span>5 套皮肤 + 置顶浮窗</button>
-      <button class="chip" type="button" data-time="25.6"><span>00:26</span>三形态 &amp; 一键更新</button>
-      <button class="chip" type="button" data-time="33.6"><span>00:34</span>MIT 开源 v3.0</button>
+      <button class="chip active" type="button" data-time="0"><span>00:00</span>多群消息刷屏痛点</button>
+      <button class="chip" type="button" data-time="4.2"><span>00:04</span>本地只读 &amp; AI 提炼</button>
+      <button class="chip" type="button" data-time="11.2"><span>00:11</span>融合待办工作台</button>
+      <button class="chip" type="button" data-time="18.0"><span>00:18</span>多套皮肤 + 置顶浮窗</button>
+      <button class="chip" type="button" data-time="25.6"><span>00:26</span>多形态 &amp; 一键更新</button>
+      <button class="chip" type="button" data-time="33.6"><span>00:34</span>MIT 开源自由 DIY</button>
     </nav>
 
     <section class="grid">
       <div class="card">
-        <h3>微信 + QQ 混合待办</h3>
-        <p>单仓集成混合模式、纯微信模式、独立 QQ 模式，按来源一键筛选，课程群作业与通知统一归档。</p>
+        <h3>微信 + QQ + 企微三端融合</h3>
+        <p>一仓集齐三端融合、纯微信、独立 QQ、独立企业微信四种启动形态，顶部按来源一键筛选，工作与学习待办统一掌控。</p>
       </div>
       <div class="card">
-        <h3>纯本地只读 · 不登账号</h3>
-        <p>微信 4.x 本地只读解码 + QQ 零 C 编译器纯 Python SQLCipher 4 解码（或只读 OneBot 11），聊天记录不出电脑。</p>
+        <h3>企业微信 3 路线合规只读</h3>
+        <p>支持官方 WXBizMsgCrypt 加密回调 + JSON Webhook 网关、本地 WXWork / wecom_drop 导出拖拽，以及零管理员粘贴提纯。</p>
       </div>
       <div class="card">
-        <h3>5 套同步皮肤 + 置顶浮窗</h3>
-        <p>黑曜翡翠、瓷白晨雾、极光赛博、暖纸自习、企鹅星蓝全局联动换肤，工作台、小浮窗与悬浮球无缝切换。</p>
+        <h3>6 套高定同步皮肤 + 置顶浮窗</h3>
+        <p>黑曜翡翠、瓷白晨雾、极光赛博、暖纸自习、企鹅星蓝、企微靛蓝全局联动换肤，工作台、小浮窗与悬浮球无缝切换。</p>
       </div>
       <div class="card">
         <h3>内置 GitHub 一键检测与安全更新</h3>
@@ -472,14 +550,14 @@
     </section>
 
     <section class="preview-section">
-      <h2>v3.0 微信 + QQ 混合待办桌面实拍</h2>
-      <p>实时统计完成率圆环、来源徽章一眼区分微信/QQ 通知、支持提前预警与本地/DeepSeek 双引擎 AI 提炼</p>
-      <img src="assets/v3_hybrid_preview.png" alt="WeChat + QQ Agent Bridge v3.0 混合待办桌面工作台预览" />
+      <h2>融合待办桌面工作台实拍</h2>
+      <p>实时统计完成率圆环、来源徽章一眼区分微信 / QQ / 企微通知、支持提前预警与本地/DeepSeek 双引擎 AI 提炼</p>
+      <img src="assets/v3_hybrid_preview.png" alt="WeChat + QQ + WeCom Agent Bridge v3.1 融合待办桌面工作台预览" />
     </section>
 
     <section class="qr-section">
       <h2>交流与支持</h2>
-      <p>欢迎进 QQ 群交流安装与 DIY 玩法，也可以扫码加作者微信或请我喝杯咖啡</p>
+      <p>欢迎进 QQ 群交流微信 / QQ / 企微安装与 DIY 玩法，也可以扫码加微信交流或请作者喝杯咖啡</p>
       <div class="qr-row">
         <div class="qr-card qq-accent">
           <img src="assets/qq_group_qr.jpg" alt="QQ 交流群二维码" />

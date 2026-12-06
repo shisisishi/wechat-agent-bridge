@@ -32,7 +32,7 @@ REPO_WEB_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}"
 DEFAULT_API_BASE_URL = "https://api.github.com"
 
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
-_USER_AGENT = f"{GITHUB_REPO}-updater/3.0"
+_USER_AGENT = f"{GITHUB_REPO}-updater/3.1"
 
 # Directories / files / globs that MUST NEVER be overwritten or deleted during an update.
 PROTECTED_DIR_NAMES = frozenset(
@@ -54,6 +54,7 @@ PROTECTED_FILE_NAMES = frozenset(
         "auto_worker.json",
         "widget_ui_state.json",
         "hybrid_sources.json",
+        "wecom_config.json",
     }
 )
 

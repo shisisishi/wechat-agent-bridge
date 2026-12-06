@@ -29,7 +29,11 @@ class TaskItem:
     fingerprint: str
     created_at: str
     completed_at: str
-    source_platform: str = "wechat"  # wechat | qq | manual
+    source_platform: str = "wechat"  # wechat | qq | wecom | manual
+
+    @property
+    def source_app(self) -> str:
+        return self.source_platform
 
 
 _MANUAL_SOURCE_TITLES = frozenset(
@@ -43,11 +47,24 @@ def normalize_source_platform(
     source_bundle_id: str = "",
     source_title: str = "",
 ) -> str:
-    """Normalize or infer a task's source platform (`wechat` | `qq` | `manual`)."""
+    """Normalize or infer a task's source platform (`wechat` | `qq` | `wecom` | `manual`)."""
     raw = str(source_platform or "").strip().lower()
     if raw:
         if raw in ("qq", "qq_local_db", "qq_onebot", "qq_group"):
             return "qq"
+        if raw in (
+            "wecom",
+            "wxwork",
+            "wecom_callback",
+            "wecom_webhook",
+            "wecom_local_db",
+            "wecom_uia",
+            "wecom_drop",
+            "wecom_clipboard",
+            "enterprise_wechat",
+            "qiwei",
+        ):
+            return "wecom"
         if raw in ("manual", "local", "user"):
             return "manual"
         if raw in ("wechat", "wx", "weixin"):
@@ -59,6 +76,12 @@ def normalize_source_platform(
     stitle_low = stitle.lower()
     if bid.startswith("qq:") or stitle_low.startswith("qq"):
         return "qq"
+    if (
+        bid.startswith("wecom:")
+        or bid.startswith("wxwork:")
+        or stitle_low.startswith(("wecom", "wxwork", "企微", "企业微信"))
+    ):
+        return "wecom"
     if bid == "manual" or stitle in _MANUAL_SOURCE_TITLES:
         return "manual"
     return "wechat"
@@ -449,14 +472,16 @@ class InboxStore:
         source_bundle_id: str = "",
         source_title: str = "",
         source_platform: str | None = None,
+        source_app: str | None = None,
         deduplicate: bool = True,
     ) -> tuple[TaskItem, bool]:
         clean_title = " ".join(title.strip().split())[:120]
         if not clean_title:
             raise ValueError("Task title cannot be empty")
         prio = priority if priority in ("high", "normal", "low") else "normal"
+        effective_platform = source_platform if source_platform is not None else source_app
         platform = normalize_source_platform(
-            source_platform,
+            effective_platform,
             source_bundle_id=source_bundle_id,
             source_title=source_title,
         )

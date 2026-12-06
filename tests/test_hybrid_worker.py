@@ -15,6 +15,8 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from bridge.hybrid_worker import (
+    HybridAutoTodoWorker,
+    ingest_wecom_text,
     load_or_create_hybrid_config,
     run_hybrid_cycle,
     save_hybrid_config,
@@ -23,6 +25,8 @@ from bridge.storage import InboxStore
 from qq_todo.qq_protobuf import encode_simple_pb40800
 from qq_todo.qq_source import QQSourceManager
 from qq_todo.storage import TodoStore as QQTodoStore
+from wecom_todo.config import WeComConfig
+from wecom_todo.wecom_source import WeComMessageSource
 
 
 def _build_plain_qq_db(path: Path, now_ts: int) -> None:
@@ -414,6 +418,260 @@ class HybridWorkerTests(unittest.TestCase):
             )
             self.assertFalse(res3["ok"])
             self.assertEqual(len(res3["errors"]), 2)
+
+    def test_three_way_wechat_qq_wecom_hybrid_merge_and_subsets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now_ts = int(time.time())
+            qq_db = root / "nt_msg_plain.db"
+            _build_plain_qq_db(qq_db, now_ts)
+
+            # Build real WeCom drop folder with workplace chat export + noise
+            drop_dir = root / "wecom_drop"
+            drop_dir.mkdir()
+            ts_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now_ts - 120))
+            (drop_dir / "项目评审群.txt").write_text(
+                f"王经理 {ts_str}\n"
+                "@所有人 请各位本周五 18:00 前提交支付接口文档并完成联调自测\n\n"
+                f"李同事 {ts_str}\n"
+                "收到\n\n"
+                f"张同事 {ts_str}\n"
+                "+1\n",
+                encoding="utf-8",
+            )
+            wecom_cfg = WeComConfig(
+                source_mode="drop",
+                drop_dir=str(drop_dir),
+                inbox_db_path=str(root / "wecom_inbox.db"),
+            )
+            wecom_src = WeComMessageSource(wecom_cfg)
+
+            store = InboxStore(db_path=root / "inbox.db")
+            hybrid_cfg = {
+                "wechat_enabled": True,
+                "qq_enabled": True,
+                "wecom_enabled": True,
+                "qq_source_mode": "local_db",
+                "qq_db_path": str(qq_db),
+                "wecom_source_mode": "drop",
+                "wecom_drop_dir": str(drop_dir),
+            }
+            worker_cfg = {
+                "enabled": True,
+                "backend": "openai_compatible",
+                "api_base_url": "http://127.0.0.1:19999/v1",
+                "api_model": "mock-model",
+                "api_key": "test-key",
+            }
+
+            def fake_wechat_runner(cfg, *, store, **kwargs):
+                store.add_task(
+                    title="周四下午2点参加产品评审会",
+                    detail="来自微信核心产品群",
+                    deadline="周四 14:00",
+                    priority="high",
+                    source_bundle_id="wx:123",
+                    source_title="核心产品群",
+                    source_platform="wechat",
+                )
+                return {"ok": True, "added_count": 1, "completed_count": 0}
+
+            def fake_llm(settings, sys_prompt, user_prompt, **kwargs):
+                if "企业微信" in sys_prompt or "企微" in user_prompt:
+                    return {
+                        "tasks": [
+                            {
+                                "title": "本周五18:00前提交支付接口文档并完成联调自测",
+                                "detail": "王经理在企微项目评审群通知",
+                                "due_text": "本周五 18:00",
+                                "priority": "high",
+                            }
+                        ]
+                    }
+                return {
+                    "tasks": [
+                        {
+                            "title": "本周五18:00前提交软件工程实验报告",
+                            "detail": "QQ群通知",
+                            "due_text": "本周五 18:00",
+                            "priority": "high",
+                        }
+                    ]
+                }
+
+            worker = HybridAutoTodoWorker(
+                store=store,
+                worker_cfg=worker_cfg,
+                hybrid_cfg=hybrid_cfg,
+                wecom_source=wecom_src,
+                wechat_runner=fake_wechat_runner,
+                llm_fn=fake_llm,
+            )
+            res = worker.run_once(
+                qq_watermarks_path=root / "qq_wm.json",
+                wecom_watermarks_path=root / "wecom_wm.json",
+            )
+            self.assertTrue(res["ok"], res)
+            self.assertFalse(res["partial_failure"])
+            self.assertEqual(res["added_count"], 3)
+            self.assertEqual(res["wechat_added"], 1)
+            self.assertEqual(res["qq_added"], 1)
+            self.assertEqual(res["wecom_added"], 1)
+            self.assertEqual(res["wecom"]["added_tasks"][0]["source_app"], "wecom")
+
+            wc_tasks = store.list_tasks(status="todo", source_platform="wecom")
+            self.assertEqual(len(wc_tasks), 1)
+            self.assertEqual(wc_tasks[0].source_platform, "wecom")
+            self.assertEqual(wc_tasks[0].source_app, "wecom")
+            self.assertTrue(wc_tasks[0].source_title.startswith("企微 · "))
+
+            # Mark WeCom task done and force rescan -> must NEVER reopen!
+            store.toggle_task(wc_tasks[0].id, True)
+            res_rescan = worker.run_once(
+                sources=("wecom",),
+                lookback_hours=24,
+                wecom_watermarks_path=root / "wecom_wm.json",
+            )
+            self.assertTrue(res_rescan["ok"])
+            self.assertEqual(res_rescan["wecom_added"], 0)
+            self.assertEqual(len(store.list_tasks(status="done", source_platform="wecom")), 1)
+
+            # Partial failure: WeCom broken while WeChat succeeds
+            class BrokenWeComSource:
+                mode = "callback"
+
+                def fetch_recent_messages(self, since_ts: int = 0, limit: int = 500):
+                    raise RuntimeError("企微收件箱读取失败")
+
+            res_partial = run_hybrid_cycle(
+                store=store,
+                sources=("wechat", "wecom"),
+                worker_cfg=worker_cfg,
+                hybrid_cfg=hybrid_cfg,
+                wecom_source=BrokenWeComSource(),
+                wecom_watermarks_path=root / "wecom_wm2.json",
+                wechat_runner=lambda cfg, *, store, **kw: {"ok": True, "added_count": 0, "completed_count": 0},
+            )
+            self.assertTrue(res_partial["ok"])
+            self.assertTrue(res_partial["partial_failure"])
+            self.assertFalse(res_partial["wecom"]["ok"])
+
+    def test_ingest_wecom_text_llm_and_offline_rule_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = InboxStore(db_path=Path(tmp) / "inbox.db")
+            sample = (
+                "陈总监 2026-12-06 10:15:00\n"
+                "紧急：明天下午 16:00 前提交 Q4 产品架构评审 PPT，发至项目评审群。"
+            )
+            # 1. Offline local rules fallback (no LLM required!)
+            r_rules = ingest_wecom_text(sample, store=store, chat_name="产品研发组", use_llm=False)
+            self.assertTrue(r_rules["ok"], r_rules)
+            self.assertEqual(r_rules["extractor"], "rules")
+            self.assertGreaterEqual(r_rules["added_count"], 1)
+            self.assertEqual(r_rules["added_tasks"][0]["source_app"], "wecom")
+
+            # 2. LLM mode with mocked completion
+            def mock_llm(settings, sys_prompt, user_prompt, **kwargs):
+                return {
+                    "tasks": [
+                        {
+                            "title": "下周一上午完成新版权限审批联调",
+                            "detail": "来自企微粘贴",
+                            "due_text": "下周一 10:00",
+                            "priority": "high",
+                        }
+                    ]
+                }
+
+            r_llm = ingest_wecom_text(
+                "刘工 2026-12-06 11:00:00\n下周一上午 10:00 前完成新版权限审批联调",
+                store=store,
+                chat_name="研发联调群",
+                llm_fn=mock_llm,
+                use_llm=True,
+            )
+            self.assertTrue(r_llm["ok"], r_llm)
+            self.assertEqual(r_llm["extractor"], "llm")
+            self.assertEqual(r_llm["added_count"], 1)
+            self.assertEqual(r_llm["added_tasks"][0]["source_platform"], "wecom")
+
+    def test_cli_run_py_wecom_and_hybrid_argument_parsing(self) -> None:
+        import subprocess
+        import run as run_cli
+
+        parser = run_cli.build_parser()
+        a_wecom = parser.parse_args(["--app", "wecom", "--wecom-mode", "drop", "--wecom-port", "18888"])
+        self.assertEqual(a_wecom.app, "wecom")
+        self.assertEqual(a_wecom.wecom_mode, "drop")
+        self.assertEqual(a_wecom.wecom_port, 18888)
+
+        a_cb = parser.parse_args(run_cli._preprocess_argv(["wecom-gateway", "--wecom-port", "18796"]))
+        self.assertTrue(a_cb.wecom_callback)
+        self.assertEqual(a_cb.wecom_port, 18796)
+
+        a_cb_flag = parser.parse_args(["--wecom-callback", "--wecom-mode", "callback"])
+        self.assertTrue(a_cb_flag.wecom_callback)
+        self.assertEqual(a_cb_flag.wecom_mode, "callback")
+        self.assertEqual(a_cb_flag.wecom_host, "")
+        self.assertIsNone(a_cb_flag.wecom_port)
+
+        # Verify `python run.py --help` exits 0 and documents wecom options
+        proc = subprocess.run(
+            [sys.executable, str(PROJECT_ROOT / "run.py"), "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("wecom", proc.stdout)
+        self.assertIn("--wecom-callback", proc.stdout)
+        self.assertIn("--wecom-mode", proc.stdout)
+        self.assertIn("--wecom-port", proc.stdout)
+
+    def test_build_wecom_source_config_preserves_custom_wecom_config_json(self) -> None:
+        import os
+        from bridge.hybrid_worker import build_wecom_source_config, default_hybrid_config
+        from wecom_todo.config import save_wecom_config
+
+        with tempfile.TemporaryDirectory(prefix="hybrid_wecom_preserve_") as tmp:
+            with patch.dict(
+                os.environ,
+                {
+                    "WECOM_TODO_HOME": tmp,
+                    "WECOM_SOURCE_MODE": "",
+                    "WECOM_CALLBACK_HOST": "",
+                    "WECOM_CALLBACK_PORT": "",
+                    "WECOM_UIA_ENABLED": "",
+                },
+                clear=False,
+            ):
+                custom = WeComConfig(
+                    source_mode="callback",
+                    callback_host="0.0.0.0",
+                    callback_port=19876,
+                    uia_enabled=True,
+                    inbox_db_path=str(Path(tmp) / "wecom_inbox.db"),
+                    drop_dir=str(Path(tmp) / "wecom_drop"),
+                )
+                save_wecom_config(custom)
+
+                # Untouched default hybrid_sources.json must NOT clobber custom wecom_config.json!
+                merged = build_wecom_source_config(default_hybrid_config())
+                self.assertEqual(merged.source_mode, "callback")
+                self.assertEqual(merged.callback_host, "0.0.0.0")
+                self.assertEqual(merged.callback_port, 19876)
+                self.assertTrue(merged.uia_enabled)
+
+                # Explicit non-default hybrid override still works
+                override = default_hybrid_config()
+                override["wecom_source_mode"] = "drop"
+                override["wecom_callback_port"] = 19999
+                merged2 = build_wecom_source_config(override)
+                self.assertEqual(merged2.source_mode, "drop")
+                self.assertEqual(merged2.callback_port, 19999)
 
 
 if __name__ == "__main__":
