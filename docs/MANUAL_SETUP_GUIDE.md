@@ -27,7 +27,7 @@
 
 | 组件 | 要求 | 说明 |
 | :--- | :--- | :--- |
-| **操作系统** | Windows 10 / 11（64 位） | 桌面软件、置顶浮窗与本地数据库自动发现均面向 Windows 原生适配 |
+| **操作系统** | Windows 10 / 11（64 位）或 macOS 12+（Apple Silicon / Intel） | Windows 支持全特性；macOS 支持完整桌面工作台、6 套皮肤、置顶浮窗、微信/QQ/企微手动粘贴与文件导入、Ollama/云端 AI、企微回调网关与 `wecom_drop` |
 | **Python** | **3.10 或更高版本** | 前往 [python.org/downloads](https://www.python.org/downloads/windows/) 安装，**安装界面第一页务必勾选 `Add python.exe to PATH`** |
 | **Node.js**（仅微信模式需要） | **18 或更高版本** | 仅启用「微信 4.x 本地只读解码」时需要；如果只用 **QQ** 或 **企业微信**，可以不装 Node.js |
 | **Git**（推荐） | 任意新版 | 用于 `git clone` 与 Git 通道一键更新；不装 Git 也可直接下载 GitHub Release ZIP |

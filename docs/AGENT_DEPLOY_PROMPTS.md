@@ -168,3 +168,20 @@
 3. 在 `tests/test_desktop_todo_app.py` 中补充新主题的加载与样式渲染测试。
 4. 在 `$env:QT_QPA_PLATFORM="offscreen"` 下运行 `python -m unittest -v tests/test_desktop_todo_app.py` 确认全绿，然后拉起窗口让我体验新皮肤！
 ```
+
+---
+
+## Prompt 7：macOS（Apple Silicon M1–M4 / Intel）一键部署提示词
+
+> 适用于在 Mac 电脑上通过 **Claude Code / Cursor / Codex / Antigravity / Windsurf / Cline** 部署本项目的桌面待办工作台与手动/回调导入：
+
+```text
+请在这台 macOS（Apple Silicon / Intel）电脑上帮我自动部署开源项目 `wechat-agent-bridge`（v3.1.1+ 跨平台本地 AI 待办工作台），按以下步骤执行：
+
+1. 检查 macOS 架构（arm64 / x86_64）、`python3`（需 3.10+）、`git` 以及本机是否安装 Ollama（`/opt/homebrew/bin/ollama` 或 `/Applications/Ollama.app`）。
+2. 克隆 `https://github.com/shisisishi/wechat-agent-bridge.git` 到当前目录或 `~/Apps/wechat-agent-bridge`，阅读 `AGENTS.md` 与 `README.md`。
+3. 创建虚拟环境 `python3 -m venv .venv` 并安装 `requirements.txt`（`pywin32` 已自动按平台跳过，仅安装跨平台 wheel）。
+4. 运行 `.venv/bin/python3 run.py --detect` 检查环境；再询问我选本地免费 Ollama（如 `qwen2.5:7b`）还是 DeepSeek / OpenAI 兼容 API，并写入 `~/.wechat-agent-bridge/auto_worker.json`（绝不提交或回显密钥）。
+5. 为 `启动_macOS桌面待办工作台.command` 与 `启动_macOS企微回调只读网关.command` 添加可执行权限（`chmod +x *.command`），并运行 `QT_QPA_PLATFORM=offscreen .venv/bin/python3 -m unittest -v tests/test_macos_compat.py` 确认全绿。
+6. 启动 `.venv/bin/python3 run.py --app hybrid --mode both`，并告诉我如何在工作台顶部用「粘贴/导入聊天提纯」把 Mac 微信/QQ/企微群消息一键变成结构化待办。
+```

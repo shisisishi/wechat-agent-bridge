@@ -233,7 +233,20 @@ def parse_wecom_clipboard_text(
 
 
 def read_windows_clipboard_text() -> str:
-    """Safely read plain UTF-8 text from the Windows clipboard (strictly read-only)."""
+    """Safely read plain UTF-8 text from the OS clipboard (Windows & macOS, strictly read-only)."""
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(
+                ["pbpaste"],
+                capture_output=True,
+                timeout=3,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                return proc.stdout.decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        return ""
     if sys.platform != "win32":
         return ""
     try:

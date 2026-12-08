@@ -141,3 +141,18 @@ Requirements:
 3. Add a unit test in `tests/test_desktop_todo_app.py` verifying the new theme registers and renders cleanly.
 4. Run `$env:QT_QPA_PLATFORM="offscreen"; python -m unittest -v tests/test_desktop_todo_app.py` and launch the preview window for me to inspect.
 ```
+
+---
+
+## Prompt 7: macOS (Apple Silicon & Intel) One-Click Deploy Prompt
+
+```text
+Please automatically deploy `wechat-agent-bridge` (v3.1.1+ cross-platform local AI To-Do Desktop Studio) on this macOS (Apple Silicon / Intel) computer:
+
+1. Check macOS architecture (`uname -m`), `python3` (3.10+ required), `git`, and optional local Ollama (`/opt/homebrew/bin/ollama` or `/Applications/Ollama.app`).
+2. Clone `https://github.com/shisisishi/wechat-agent-bridge.git` into the current folder or `~/Apps/wechat-agent-bridge` and read `AGENTS.md`.
+3. Create `.venv` (`python3 -m venv .venv`) and run `.venv/bin/python3 -m pip install -r requirements.txt` (`pywin32` is automatically skipped on macOS via PEP 508 markers).
+4. Run `.venv/bin/python3 run.py --detect`, then ask whether I prefer free local Ollama (`qwen2.5:7b`) or a DeepSeek / OpenAI-compatible API, and configure `~/.wechat-agent-bridge/auto_worker.json` (never commit or echo raw API keys).
+5. Run `chmod +x 启动_macOS*.command` and verify `QT_QPA_PLATFORM=offscreen .venv/bin/python3 -m unittest -v tests/test_macos_compat.py` passes.
+6. Launch `.venv/bin/python3 run.py --app hybrid --mode both` and show me how to paste copied WeChat/QQ/WeCom notices or import `.txt/.json/.csv/.md` chat files directly in the studio.
+```

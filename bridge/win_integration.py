@@ -1,19 +1,28 @@
-"""Windows OS integration: clipboard (text/files/images), window focus, SendTo, ShareTarget status."""
+"""Cross-platform OS integration: clipboard (Windows Win32 & macOS pbcopy/pbpaste), window focus, SendTo, ShareTarget."""
 
 from __future__ import annotations
 
 import ctypes
-import ctypes.wintypes as wt
 import os
 import struct
 import subprocess
+import sys
 import tempfile
 import time
-import winreg
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable
+
+try:
+    import ctypes.wintypes as wt
+except ImportError:  # pragma: no cover
+    wt = None  # type: ignore
+
+try:
+    import winreg
+except ImportError:  # pragma: no cover
+    winreg = None  # type: ignore
 
 try:
     import win32clipboard
@@ -56,6 +65,18 @@ class ClipboardPayload:
 
 
 def set_clipboard_text(text: str) -> bool:
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(
+                ["pbcopy"],
+                input=text.encode("utf-8"),
+                capture_output=True,
+                timeout=3,
+                check=False,
+            )
+            return proc.returncode == 0
+        except Exception:
+            return False
     if win32clipboard is None:
         return False
     for _ in range(5):
@@ -100,8 +121,34 @@ def set_clipboard_files(file_paths: Iterable[str | Path]) -> bool:
 
 
 def read_clipboard_payload(temp_dir: Path | None = None) -> ClipboardPayload:
-    """Capture files, text, HTML, or screenshot image currently on the Windows clipboard."""
+    """Capture files, text, HTML, or screenshot image currently on the OS clipboard (Windows & macOS)."""
     payload = ClipboardPayload()
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(
+                ["pbpaste"],
+                capture_output=True,
+                timeout=3,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                payload.text = proc.stdout.decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        if not payload.text.strip() and ImageGrab is not None:
+            try:
+                grabbed = ImageGrab.grabclipboard()
+                if grabbed is not None and not isinstance(grabbed, list):
+                    save_root = temp_dir or Path(tempfile.gettempdir())
+                    save_root.mkdir(parents=True, exist_ok=True)
+                    img_path = save_root / f"wechat_clip_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+                    grabbed.save(img_path, format="PNG")
+                    payload.image_path = str(img_path.resolve())
+                    payload.files.append(payload.image_path)
+            except Exception:
+                pass
+        return payload
+
     if win32clipboard is None:
         return payload
 
@@ -147,6 +194,8 @@ def read_clipboard_payload(temp_dir: Path | None = None) -> ClipboardPayload:
 
 
 def _get_process_image_name(pid: int) -> str:
+    if os.name != "nt" or wt is None or not hasattr(ctypes, "windll"):
+        return ""
     kernel32 = ctypes.windll.kernel32
     handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not handle:
@@ -328,6 +377,8 @@ def remove_sendto_shortcut() -> tuple[bool, str]:
 
 
 def is_developer_mode_enabled() -> bool:
+    if winreg is None:
+        return False
     try:
         with winreg.OpenKey(
             winreg.HKEY_LOCAL_MACHINE,
@@ -344,6 +395,13 @@ def get_share_target_status() -> dict[str, object]:
     installed = False
     version = ""
     family = ""
+    if os.name != "nt":
+        return {
+            "installed": False,
+            "version": "",
+            "package_family": "",
+            "developer_mode": False,
+        }
     try:
         proc = subprocess.run(
             [
@@ -355,7 +413,7 @@ def get_share_target_status() -> dict[str, object]:
             capture_output=True,
             text=True,
             timeout=6,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         out = (proc.stdout or "").strip()
         if out and out.startswith("{"):

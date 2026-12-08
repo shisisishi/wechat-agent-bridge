@@ -1112,17 +1112,24 @@ def ingest_wecom_text(
     *,
     store: InboxStore | None = None,
     chat_name: str = "企业微信消息",
+    source_platform: str = "wecom",
     worker_cfg: dict[str, Any] | None = None,
     llm_fn: Callable[..., dict[str, Any]] | None = None,
     use_llm: bool = True,
 ) -> dict[str, Any]:
-    """Quick-ingest copied/pasted WeCom chat blocks into `InboxStore` with AI + rule fallback.
+    """Quick-ingest copied/pasted or file-imported chat blocks into `InboxStore` with AI + rule fallback.
 
-    Designed for zero-admin-privilege enterprise users: paste any WeCom group notice or
-    chat transcript straight into the workbench to extract structured DDLs tagged `wecom`.
+    Supports `wecom` (default), `wechat`, `qq`, and `manual` source tags so both zero-admin
+    WeCom users and macOS / cross-platform manual-import users can extract structured DDLs in one click.
     """
     ensure_data_dirs()
     st = store or InboxStore()
+    plat = str(source_platform or "wecom").strip().lower()
+    if plat not in ("wecom", "wechat", "qq", "manual"):
+        plat = "wecom"
+    plat_zh = {"wecom": "企微", "wechat": "微信", "qq": "QQ", "manual": "手动"}[plat]
+    default_chat_label = {"wecom": "企业微信消息", "wechat": "微信粘贴导入", "qq": "QQ 粘贴导入", "manual": "手动导入消息"}[plat]
+
     text = str(raw_text or "").strip()
     if not text:
         return {
@@ -1131,7 +1138,7 @@ def ingest_wecom_text(
             "added_count": 0,
             "added_tasks": [],
             "extractor": "none",
-            "error": "粘贴内容为空，请先复制企微聊天记录或通知文本。",
+            "error": f"粘贴内容为空，请先复制{plat_zh}聊天记录或导入文本文件。",
             "summary": "粘贴内容为空。",
         }
 
@@ -1253,7 +1260,14 @@ def ingest_wecom_text(
                 ]
 
     paste_hash = hashlib.sha1(text.encode("utf-8", errors="ignore")).hexdigest()[:10]
-    src_title = effective_chat if effective_chat.startswith(("企微", "企业微信")) else f"企微 · {effective_chat}"
+    prefixes = {
+        "wecom": ("企微", "企业微信"),
+        "wechat": ("微信",),
+        "qq": ("QQ", "qq"),
+        "manual": ("手动",),
+    }[plat]
+    eff_clean = effective_chat if (effective_chat and effective_chat != "企业微信消息") else default_chat_label
+    src_title = eff_clean if eff_clean.startswith(prefixes) else f"{plat_zh} · {eff_clean}"
     added_tasks: list[dict[str, Any]] = []
 
     for item in extracted[:8]:
@@ -1271,9 +1285,9 @@ def ingest_wecom_text(
             owner="我",
             deadline=deadline,
             priority=prio,
-            source_bundle_id=f"wecom:paste:{paste_hash}",
+            source_bundle_id=f"{plat}:paste:{paste_hash}",
             source_title=src_title[:80],
-            source_platform="wecom",
+            source_platform=plat,
             deduplicate=True,
         )
         seen_titles.append(title)
@@ -1282,12 +1296,12 @@ def ingest_wecom_text(
 
     mode_zh = "AI 提纯" if extractor_used == "llm" else "本地规则提纯"
     summary = (
-        f"企微粘贴{mode_zh}完成：解析 {len(messages)} 条消息，新增 {len(added_tasks)} 项企微待办。"
+        f"{plat_zh}粘贴{mode_zh}完成：解析 {len(messages)} 条消息，新增 {len(added_tasks)} 项{plat_zh}待办。"
         if added_tasks
-        else f"企微粘贴{mode_zh}完成：解析 {len(messages)} 条消息，暂无新增待办（或已去重）。"
+        else f"{plat_zh}粘贴{mode_zh}完成：解析 {len(messages)} 条消息，暂无新增待办（或已去重）。"
     )
     st.record_sync_log(
-        trigger_type="wecom_paste",
+        trigger_type=f"{plat}_paste",
         agent_name=f"企微粘贴{mode_zh}",
         bundles_scanned=len(messages),
         new_tasks_count=len(added_tasks),

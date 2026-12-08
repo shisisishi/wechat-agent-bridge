@@ -27,7 +27,7 @@
 
 | Requirement | Version / Details | Notes |
 | :--- | :--- | :--- |
-| **OS** | Windows 10 / 11 (64-bit) | Native PySide6 studio, floating widget, and local client discovery |
+| **OS** | Windows 10 / 11 (64-bit) or macOS 12+ (Apple Silicon & Intel) | Windows supports all features; macOS supports the full Desktop Studio, 6 themes, floating widget, manual paste/file import (WeChat/QQ/WeCom), Ollama/Cloud AI, WeCom callback gateway & `wecom_drop` |
 | **Python** | **3.10+** | Download from [python.org/downloads](https://www.python.org/downloads/windows/) and **check `Add python.exe to PATH`** on the first installer screen |
 | **Node.js** *(WeChat mode only)* | **18+** | Required only for the bundled WeChat 4.x local decoder; optional if you only use **QQ** or **WeCom** |
 | **Git** *(recommended)* | Latest | Enables `git clone` and fast-forward one-click updates; Release ZIP also works without Git |

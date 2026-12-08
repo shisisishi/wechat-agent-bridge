@@ -137,6 +137,7 @@ def _default_tencent_roots() -> list[Path]:
     candidates = [
         home / "Documents" / "Tencent Files",
         home / "OneDrive" / "Documents" / "Tencent Files",
+        home / "Library" / "Containers" / "com.tencent.qq" / "Data" / "Library" / "Application Support" / "QQ",
     ]
     userprofile = os.environ.get("USERPROFILE", "").strip()
     if userprofile:

@@ -1,14 +1,20 @@
-"""Auto-detection of installed local AI Agents, Obsidian vaults, and Windows WeChat version."""
+"""Auto-detection of installed local AI Agents, Obsidian vaults, and WeChat version (Windows & macOS)."""
 
 from __future__ import annotations
 
 import json
 import os
+import plistlib
 import shutil
 import subprocess
-import winreg
+import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+try:
+    import winreg
+except ImportError:  # pragma: no cover
+    winreg = None  # type: ignore
 
 from ..config import TargetConfig
 
@@ -33,6 +39,25 @@ def _parse_version_tuple(version_str: str) -> tuple[int, ...]:
 
 def detect_wechat_environment() -> WeChatEnvironment:
     env = WeChatEnvironment()
+    if sys.platform == "darwin":
+        for app_path in (Path("/Applications/WeChat.app"), Path.home() / "Applications" / "WeChat.app"):
+            if app_path.is_dir():
+                env.installed = True
+                env.install_path = str(app_path)
+                plist_path = app_path / "Contents" / "Info.plist"
+                if plist_path.is_file():
+                    try:
+                        with open(plist_path, "rb") as fh:
+                            pl = plistlib.load(fh)
+                        env.version = str(pl.get("CFBundleShortVersionString") or pl.get("CFBundleVersion") or "").strip()
+                    except Exception:
+                        pass
+                break
+        return env
+
+    if winreg is None:
+        return env
+
     uninstall_roots = [
         (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
         (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
@@ -86,12 +111,15 @@ def _find_cli_executable(names: list[str]) -> str:
         found = shutil.which(name)
         if found:
             return found
-    # Also scan common npm/local bin locations explicitly
+    # Also scan common npm/local/Homebrew bin locations explicitly (Windows & macOS Apple Silicon/Intel)
     candidates_dirs = [
+        Path("/opt/homebrew/bin"),
+        Path("/usr/local/bin"),
+        Path.home() / ".npm-global" / "bin",
+        Path.home() / ".local" / "bin",
         Path(os.environ.get("APPDATA", "")) / "npm",
         Path("C:/Program Files/nodejs"),
         Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "nodejs",
-        Path.home() / ".local" / "bin",
     ]
     for d in candidates_dirs:
         if not d.exists():
@@ -108,40 +136,46 @@ def _find_codex_cli_and_aumid() -> tuple[str, str]:
     cli_path = _find_cli_executable(["codex.exe", "codex.cmd", "codex"])
     aumid = ""
 
-    # Query OpenAI.Codex MSIX via Get-AppxPackage (WindowsApps directory itself blocks listing)
-    try:
-        proc = subprocess.run(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-Command",
-                "Get-AppxPackage -Name 'OpenAI.Codex' | Select-Object -First 1 InstallLocation, PackageFamilyName | ConvertTo-Json -Compress",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        out = (proc.stdout or "").strip()
-        if out.startswith("{"):
-            info = json.loads(out)
-            install_loc = str(info.get("InstallLocation") or "").strip()
-            pfn = str(info.get("PackageFamilyName") or "").strip()
-            if install_loc and not cli_path:
-                bundled = Path(install_loc) / "app" / "resources" / "codex.exe"
-                if bundled.exists():
-                    cli_path = str(bundled)
-            if pfn:
-                aumid = f"shell:AppsFolder\\{pfn}!App"
-    except Exception:
-        pass
+    # Query OpenAI.Codex MSIX via Get-AppxPackage on Windows only (WindowsApps directory itself blocks listing)
+    if sys.platform == "win32":
+        try:
+            proc = subprocess.run(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-Command",
+                    "Get-AppxPackage -Name 'OpenAI.Codex' | Select-Object -First 1 InstallLocation, PackageFamilyName | ConvertTo-Json -Compress",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            out = (proc.stdout or "").strip()
+            if out.startswith("{"):
+                info = json.loads(out)
+                install_loc = str(info.get("InstallLocation") or "").strip()
+                pfn = str(info.get("PackageFamilyName") or "").strip()
+                if install_loc and not cli_path:
+                    bundled = Path(install_loc) / "app" / "resources" / "codex.exe"
+                    if bundled.exists():
+                        cli_path = str(bundled)
+                if pfn:
+                    aumid = f"shell:AppsFolder\\{pfn}!App"
+        except Exception:
+            pass
 
     return cli_path, aumid
 
 
 def discover_obsidian_vaults() -> list[dict[str, object]]:
     """Read Obsidian's obsidian.json registry to discover local vaults cleanly in UTF-8."""
-    cfg_path = Path(os.environ.get("APPDATA", "")) / "obsidian" / "obsidian.json"
+    if sys.platform == "darwin":
+        cfg_path = Path.home() / "Library" / "Application Support" / "obsidian" / "obsidian.json"
+    elif sys.platform == "win32":
+        cfg_path = Path(os.environ.get("APPDATA", "")) / "obsidian" / "obsidian.json"
+    else:
+        cfg_path = Path.home() / ".config" / "obsidian" / "obsidian.json"
     if not cfg_path.exists():
         return []
     try:
@@ -171,7 +205,10 @@ def detect_local_targets() -> list[TargetConfig]:
     local_programs = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs"
 
     # 1. Antigravity Desktop
-    ag_exe = local_programs / "antigravity" / "Antigravity.exe"
+    if sys.platform == "darwin":
+        ag_exe = Path("/Applications/Antigravity.app")
+    else:
+        ag_exe = local_programs / "antigravity" / "Antigravity.exe"
     targets.append(
         TargetConfig(
             id="antigravity_gui",

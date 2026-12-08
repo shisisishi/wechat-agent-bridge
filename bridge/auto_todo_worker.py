@@ -506,6 +506,9 @@ def ensure_ollama_running(
     ollama_bin = shutil.which("ollama")
     if not ollama_bin:
         for candidate in (
+            Path("/opt/homebrew/bin/ollama"),
+            Path("/usr/local/bin/ollama"),
+            Path("/Applications/Ollama.app/Contents/Resources/ollama"),
             Path.home() / "AppData/Local/Programs/Ollama/ollama.exe",
             Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Ollama/ollama.exe",
         ):
@@ -950,6 +953,8 @@ def _find_node_binary() -> str:
     if found:
         return found
     for candidate in (
+        Path("/opt/homebrew/bin/node"),
+        Path("/usr/local/bin/node"),
         Path(r"C:\Program Files\nodejs\node.exe"),
         Path(r"C:\Program Files (x86)\nodejs\node.exe"),
         Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "nodejs" / "node.exe",

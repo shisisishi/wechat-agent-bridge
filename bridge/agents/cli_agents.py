@@ -62,6 +62,10 @@ def _run_streaming_process(
     env.setdefault("PYTHONUTF8", "1")
     env.setdefault("NO_COLOR", "1")
 
+    popen_kwargs: dict[str, object] = {}
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
     proc = subprocess.Popen(
         cmd,
         cwd=cwd,
@@ -69,7 +73,7 @@ def _run_streaming_process(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=env,
-        creationflags=subprocess.CREATE_NO_WINDOW,
+        **popen_kwargs,
     )
 
     if stdin_text is not None and proc.stdin is not None:
@@ -143,13 +147,20 @@ def _run_streaming_process(
 
 
 def _terminate_tree(proc: subprocess.Popen) -> None:
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return
+        except Exception:
+            pass
     try:
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-            capture_output=True,
-            timeout=5,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+        proc.terminate()
+        proc.wait(timeout=2)
     except Exception:
         try:
             proc.kill()

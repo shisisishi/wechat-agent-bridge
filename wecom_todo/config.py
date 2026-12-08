@@ -61,6 +61,7 @@ def _default_wxwork_roots() -> list[Path]:
     candidates = [
         home / "Documents" / "WXWork",
         home / "OneDrive" / "Documents" / "WXWork",
+        home / "Library" / "Containers" / "com.tencent.WeWorkMac" / "Data" / "Documents" / "Profiles",
     ]
     userprofile = os.environ.get("USERPROFILE", "").strip()
     if userprofile:

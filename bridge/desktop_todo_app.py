@@ -754,34 +754,61 @@ class WeComSourceTestWorkerThread(QThread):
 
 
 class WeComPasteDialog(QDialog):
-    """Zero-admin-privilege dialog for pasting copied WeCom chat notices for instant DDL extraction."""
+    """Cross-platform manual paste & file-import dialog (WeCom / WeChat / QQ / Manual) for instant DDL extraction."""
 
-    def __init__(self, parent: QWidget | None = None, *, initial_text: str = ""):
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        initial_text: str = "",
+        default_platform: str = "wecom",
+    ):
         super().__init__(parent)
-        self.setWindowTitle("粘贴/导入企业微信消息提纯")
-        self.resize(540, 380)
+        self.setWindowTitle("粘贴 / 导入聊天消息提纯（微信 · QQ · 企微）")
+        self.resize(580, 420)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)
         lay.setSpacing(10)
 
         hint = QLabel(
-            "无需企微管理员权限：直接复制企业微信群通知或聊天记录粘贴到下方，系统将自动提炼截止时间并生成「企微」待办。"
+            "无需管理员权限、Windows 与 macOS 通用：直接粘贴微信 / QQ / 企业微信群通知，或导入导出文本文件，本地 AI / 规则将自动提炼截止时间并生成对应来源待办。"
         )
         hint.setWordWrap(True)
         hint.setObjectName("MutedLabel")
         lay.addWidget(hint)
 
-        chat_row = QHBoxLayout()
-        chat_row.addWidget(QLabel("来源群名："))
-        self._chat_input = QLineEdit()
-        self._chat_input.setPlaceholderText("例如：项目评审群 / 产品研发组（可留空）")
-        self._chat_input.setText("企业微信消息")
-        chat_row.addWidget(self._chat_input, 1)
+        plat_row = QHBoxLayout()
+        plat_row.addWidget(QLabel("来源平台："))
+        self._platform_combo = QComboBox()
+        self._platform_combo.addItem("企业微信 (企微)", "wecom")
+        self._platform_combo.addItem("微信 (WeChat)", "wechat")
+        self._platform_combo.addItem("QQ", "qq")
+        self._platform_combo.addItem("手动 / 其他", "manual")
+        idx = self._platform_combo.findData(default_platform if default_platform in ("wecom", "wechat", "qq", "manual") else "wecom")
+        if idx >= 0:
+            self._platform_combo.setCurrentIndex(idx)
+        plat_row.addWidget(self._platform_combo)
 
+        plat_row.addWidget(QLabel("来源群名："))
+        self._chat_input = QLineEdit()
+        self._chat_input.setPlaceholderText("例如：项目评审群 / 班群通知（可留空）")
+        default_chat = {"wecom": "企业微信消息", "wechat": "微信群通知", "qq": "QQ 群通知", "manual": "手动导入"}.get(
+            self.source_platform(), "企业微信消息"
+        )
+        self._chat_input.setText(default_chat)
+        plat_row.addWidget(self._chat_input, 1)
+        lay.addLayout(plat_row)
+
+        tool_row = QHBoxLayout()
         clip_btn = QPushButton("读取剪贴板")
         clip_btn.clicked.connect(self._fill_from_clipboard)
-        chat_row.addWidget(clip_btn)
-        lay.addLayout(chat_row)
+        tool_row.addWidget(clip_btn)
+
+        file_btn = QPushButton("导入聊天文件 (.txt/.json/.csv/.md)")
+        file_btn.clicked.connect(self._load_from_file)
+        tool_row.addWidget(file_btn)
+        tool_row.addStretch(1)
+        lay.addLayout(tool_row)
 
         self._text_edit = QPlainTextEdit()
         self._text_edit.setPlaceholderText(
@@ -797,7 +824,7 @@ class WeComPasteDialog(QDialog):
         cancel_btn.clicked.connect(self.reject)
         btn_row.addWidget(cancel_btn)
 
-        ok_btn = QPushButton("提纯并加入企微待办")
+        ok_btn = QPushButton("提纯并加入待办")
         ok_btn.setProperty("primary", True)
         ok_btn.clicked.connect(self.accept)
         btn_row.addWidget(ok_btn)
@@ -810,11 +837,44 @@ class WeComPasteDialog(QDialog):
             if txt:
                 self._text_edit.setPlainText(txt)
 
+    def _load_from_file(self) -> None:
+        picked, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择聊天记录文件",
+            str(Path.home()),
+            "Chat Export (*.txt *.md *.json *.jsonl *.csv);;All Files (*.*)",
+        )
+        if not picked:
+            return
+        try:
+            p = Path(picked)
+            content = p.read_text(encoding="utf-8", errors="replace").strip()
+            if content:
+                self._text_edit.setPlainText(content[:30000])
+                if not self._chat_input.text().strip() or self._chat_input.text().strip() in (
+                    "企业微信消息",
+                    "微信群通知",
+                    "QQ 群通知",
+                    "手动导入",
+                ):
+                    self._chat_input.setText(p.stem[:40])
+        except Exception:
+            pass
+
+    def source_platform(self) -> str:
+        return str(self._platform_combo.currentData() or "wecom")
+
     def chat_name(self) -> str:
-        return self._chat_input.text().strip() or "企业微信消息"
+        fallback = {"wecom": "企业微信消息", "wechat": "微信群通知", "qq": "QQ 群通知", "manual": "手动导入"}.get(
+            self.source_platform(), "企业微信消息"
+        )
+        return self._chat_input.text().strip() or fallback
 
     def raw_text(self) -> str:
         return self._text_edit.toPlainText().strip()
+
+
+ChatImportDialog = WeComPasteDialog
 
 
 class UpdateCheckWorkerThread(QThread):
@@ -1813,12 +1873,14 @@ class FloatingMiniWidget(QWidget):
         raw_text: str,
         *,
         chat_name: str = "企业微信消息",
+        source_platform: str = "wecom",
         use_llm: bool = True,
     ) -> dict[str, Any]:
         res = ingest_wecom_text(
             raw_text,
             store=self.store,
             chat_name=chat_name,
+            source_platform=source_platform,
             use_llm=use_llm,
         )
         if res.get("ok") and res.get("summary"):
@@ -1830,10 +1892,19 @@ class FloatingMiniWidget(QWidget):
     def _open_wecom_paste_dialog(self) -> None:
         cb = QApplication.clipboard()
         clip_txt = cb.text().strip() if cb is not None else ""
-        dlg = WeComPasteDialog(self, initial_text=clip_txt if len(clip_txt) <= 4000 else "")
+        default_plat = "wechat" if (sys.platform == "darwin" and self._app_mode != "wecom") else "wecom"
+        dlg = WeComPasteDialog(
+            self,
+            initial_text=clip_txt if len(clip_txt) <= 4000 else "",
+            default_platform=default_plat,
+        )
         dlg.setStyleSheet(build_theme_qss(self._theme_id))
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.raw_text():
-            self.ingest_wecom_pasted_text(dlg.raw_text(), chat_name=dlg.chat_name())
+            self.ingest_wecom_pasted_text(
+                dlg.raw_text(),
+                chat_name=dlg.chat_name(),
+                source_platform=dlg.source_platform(),
+            )
 
     def _clear_done(self) -> None:
         self.store.clear_completed_tasks()
@@ -3560,6 +3631,7 @@ class DesktopMainWindow(QMainWindow):
         raw_text: str,
         *,
         chat_name: str = "企业微信消息",
+        source_platform: str = "wecom",
         use_llm: bool = True,
     ) -> dict[str, Any]:
         wcfg = load_or_create_worker_config(config_path=self._get_worker_config_path())
@@ -3567,6 +3639,7 @@ class DesktopMainWindow(QMainWindow):
             raw_text,
             store=self.store,
             chat_name=chat_name,
+            source_platform=source_platform,
             worker_cfg=wcfg,
             use_llm=use_llm,
         )
@@ -3579,10 +3652,19 @@ class DesktopMainWindow(QMainWindow):
     def _open_wecom_paste_dialog(self) -> None:
         cb = QApplication.clipboard()
         clip_txt = cb.text().strip() if cb is not None else ""
-        dlg = WeComPasteDialog(self, initial_text=clip_txt if len(clip_txt) <= 4000 else "")
+        default_plat = "wechat" if (sys.platform == "darwin" and self._app_mode != "wecom") else "wecom"
+        dlg = WeComPasteDialog(
+            self,
+            initial_text=clip_txt if len(clip_txt) <= 4000 else "",
+            default_platform=default_plat,
+        )
         dlg.setStyleSheet(build_theme_qss(self._theme_id))
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.raw_text():
-            self.ingest_wecom_pasted_text(dlg.raw_text(), chat_name=dlg.chat_name())
+            self.ingest_wecom_pasted_text(
+                dlg.raw_text(),
+                chat_name=dlg.chat_name(),
+                source_platform=dlg.source_platform(),
+            )
 
     def import_qq_store(self, qq_db_path: Path | None = None) -> int:
         target: Path | None = Path(qq_db_path) if qq_db_path is not None else None

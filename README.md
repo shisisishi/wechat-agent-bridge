@@ -6,9 +6,9 @@
 100% 本地开源的 Windows **微信 + QQ + 企业微信三端融合**实时待办工作台与 AI 桥接工具
 
 <p>
-  <a href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.1.0"><img src="https://img.shields.io/badge/release-v3.1.0-10b981?style=flat-square" alt="Release v3.1.0" /></a>
+  <a href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.1.1"><img src="https://img.shields.io/badge/release-v3.1.1-10b981?style=flat-square" alt="Release v3.1.1" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-38bdf8?style=flat-square" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/OS-Windows%2010%2F11-0078d4?style=flat-square" alt="Windows 10/11" />
+  <img src="https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20macOS%20(Apple%20Silicon)-0078d4?style=flat-square" alt="Windows 10/11 & macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/Mode-Hybrid%20%7C%20WeChat%20%7C%20QQ%20%7C%20WeCom-2563eb?style=flat-square" alt="3-in-1 Hybrid WeChat QQ WeCom" />
   <img src="https://img.shields.io/badge/UI-PySide6%20%C2%B7%206%20Skins-8b5cf6?style=flat-square" alt="PySide6 6 Skins" />
@@ -223,6 +223,26 @@ python run.py --app hybrid --mode both
 $env:QT_QPA_PLATFORM = "offscreen"
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
+
+---
+
+### 🍎 macOS（Apple Silicon M1–M4 / Intel）快速开始
+
+响应社区 [Issue #2](https://github.com/shisisishi/wechat-agent-bridge/issues/2)，**v3.1.1 起原生支持 macOS 桌面端基础版与手动/回调导入**（`requirements.txt` 已自动按平台隔离 `pywin32`，Apple Silicon 无需额外编译）：
+
+```bash
+git clone https://github.com/shisisishi/wechat-agent-bridge.git
+cd wechat-agent-bridge
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+# 启动三端融合待办工作台 + 置顶浮窗（或在访达双击 启动_macOS桌面待办工作台.command）
+python3 run.py --app hybrid --mode both
+```
+
+- **macOS 当前开箱即用**：完整 PySide6 桌面待办工作台、6 套高定皮肤、置顶小浮窗与边缘悬浮球、**微信 / QQ / 企微一键粘贴 & 访达导入聊天记录文件（`.txt/.json/.csv/.md`）AI/规则提纯**、本地 Ollama（自动识别 Homebrew `/opt/homebrew/bin/ollama`）或 DeepSeek/OpenAI API、企业微信官方加密回调网关与 `wecom_drop` 拖拽、QQ 只读 OneBot 11、GitHub 一键安全更新。
+- **暂仅限 Windows 的平台特性**：PC 微信 4.x 本地 SQLCipher 密钥直读（`wechat-cli`）与 Windows 右键 `SendTo` / ShareTarget 分享扩展。
 
 ---
 

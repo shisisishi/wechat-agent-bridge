@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -111,13 +112,21 @@ def detect_wechat_db_paths() -> WeChatDBPaths:
         candidate_bases.append(reg_p)
 
     home = Path.home()
-    candidate_bases.extend(
-        [
-            home / "Documents" / "xwechat_files",
-            Path("D:/xwechat_files"),
-            Path("E:/xwechat_files"),
-        ]
-    )
+    if sys.platform == "darwin":
+        candidate_bases.extend(
+            [
+                home / "Library" / "Containers" / "com.tencent.xinWeChat" / "Data" / "Library" / "Application Support" / "com.tencent.xinWeChat",
+                home / "Documents" / "xwechat_files",
+            ]
+        )
+    else:
+        candidate_bases.extend(
+            [
+                home / "Documents" / "xwechat_files",
+                Path("D:/xwechat_files"),
+                Path("E:/xwechat_files"),
+            ]
+        )
 
     found_accounts: list[tuple[float, Path, Path]] = []  # (mtime, account_dir, db_storage)
     seen_db_dirs: set[str] = set()
@@ -157,11 +166,13 @@ def detect_wechat_db_paths() -> WeChatDBPaths:
 
 
 def find_node_executable() -> str:
-    """Locate node.exe on Windows."""
+    """Locate Node.js executable on Windows and macOS (Apple Silicon / Intel)."""
     found = shutil.which("node")
     if found:
         return found
     for cand in (
+        Path("/opt/homebrew/bin/node"),
+        Path("/usr/local/bin/node"),
         Path("C:/Program Files/nodejs/node.exe"),
         Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "nodejs" / "node.exe",
     ):

@@ -6,9 +6,9 @@
 100% open-source, local-first Windows **WeChat + QQ + WeCom 3-in-1** to-do desktop studio & AI bridge
 
 <p>
-  <a href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.1.0"><img src="https://img.shields.io/badge/release-v3.1.0-10b981?style=flat-square" alt="Release v3.1.0" /></a>
+  <a href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.1.1"><img src="https://img.shields.io/badge/release-v3.1.1-10b981?style=flat-square" alt="Release v3.1.1" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-38bdf8?style=flat-square" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/OS-Windows%2010%2F11-0078d4?style=flat-square" alt="Windows 10/11" />
+  <img src="https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20macOS%20(Apple%20Silicon)-0078d4?style=flat-square" alt="Windows 10/11 & macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/Mode-Hybrid%20%7C%20WeChat%20%7C%20QQ%20%7C%20WeCom-2563eb?style=flat-square" alt="3-in-1 Hybrid WeChat QQ WeCom" />
   <img src="https://img.shields.io/badge/UI-PySide6%20%C2%B7%206%20Skins-8b5cf6?style=flat-square" alt="PySide6 6 Skins" />
@@ -172,6 +172,26 @@ python run.py --app hybrid --mode both
 $env:QT_QPA_PLATFORM = "offscreen"
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
+
+---
+
+### 🍎 macOS (Apple Silicon M1–M4 & Intel) Quick Start
+
+Addressing [Issue #2](https://github.com/shisisishi/wechat-agent-bridge/issues/2), **v3.1.1 brings native macOS support** (`pywin32` is platform-gated in `requirements.txt` via PEP 508 markers):
+
+```bash
+git clone https://github.com/shisisishi/wechat-agent-bridge.git
+cd wechat-agent-bridge
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+# Launch Desktop Studio + Floating Widget (or double-click 启动_macOS桌面待办工作台.command in Finder)
+python3 run.py --app hybrid --mode both
+```
+
+- **Works natively on macOS**: Full PySide6 Desktop Studio, 6 synchronized themes, Floating Mini-Widget & Edge Pill, **one-click manual paste & file import (`.txt/.json/.csv/.md`) for WeChat / QQ / WeCom** with AI + offline rule extraction, local Ollama (auto-detects Apple Silicon `/opt/homebrew/bin/ollama`) or DeepSeek/OpenAI APIs, WeCom Callback Gateway & `wecom_drop`, read-only QQ OneBot 11, and GitHub safe one-click updates.
+- **Windows-only features**: Bundled PC WeChat 4.x local SQLCipher decoder (`wechat-cli`) and Windows SendTo / ShareTarget extensions.
 
 ---
 
