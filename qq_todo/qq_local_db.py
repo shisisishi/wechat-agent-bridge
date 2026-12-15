@@ -13,17 +13,21 @@ page encryption so automated tests verify real AES-256-CBC + HMAC-SHA1 + 1024-by
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import hmac
+import importlib.util
 import os
 import re
 import shutil
 import sqlite3
 import struct
 import tempfile
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -51,6 +55,43 @@ _HMAC_SPEC: dict[str, tuple[str, int, int]] = {
 }
 
 _RAW_HEX_KEY_RE = re.compile(r"^[xX]'([0-9a-fA-F]{64})'$")
+_HAS_NATIVE_SQLCIPHER3: bool = importlib.util.find_spec("sqlcipher3") is not None
+_KDF_CACHE_LOCK = threading.Lock()
+_KDF_CACHE: dict[tuple[bytes, bytes, int, str, str], tuple[bytes, bytes]] = {}
+_SNAPSHOT_CACHE_LOCK = threading.Lock()
+_SNAPSHOT_PENDING_CLEANUP: set[Path] = set()
+_SNAPSHOT_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+
+def _try_remove_dir(path: Path) -> bool:
+    if not path.exists():
+        return True
+    try:
+        shutil.rmtree(path)
+        return True
+    except OSError:
+        return False
+
+
+def _sweep_pending_snapshot_dirs_locked() -> None:
+    for d in list(_SNAPSHOT_PENDING_CLEANUP):
+        if _try_remove_dir(d):
+            _SNAPSHOT_PENDING_CLEANUP.discard(d)
+
+
+def _cleanup_snapshot_caches() -> None:
+    with _SNAPSHOT_CACHE_LOCK:
+        for entry in list(_SNAPSHOT_CACHE.values()):
+            entry["evicted"] = True
+            if int(entry.get("refs", 0)) <= 0:
+                d = entry["dir"]
+                if not _try_remove_dir(d):
+                    _SNAPSHOT_PENDING_CLEANUP.add(d)
+        _SNAPSHOT_CACHE.clear()
+        _sweep_pending_snapshot_dirs_locked()
+
+
+atexit.register(_cleanup_snapshot_caches)
 
 
 def _normalize_kdf_alg(alg: str) -> str:
@@ -83,7 +124,7 @@ def _derive_sqlcipher_keys(
     kdf_alg: str = "PBKDF2_HMAC_SHA512",
     fast_kdf_alg: str | None = None,
 ) -> tuple[bytes, bytes]:
-    """Derive 32-byte AES-256 encryption key and 32-byte HMAC key per SQLCipher spec."""
+    """Derive 32-byte AES-256 encryption key and 32-byte HMAC key per SQLCipher spec (memoized)."""
     kdf_hash = _HASH_NAME_MAP[_normalize_kdf_alg(kdf_alg)]
     fast_hash = _HASH_NAME_MAP.get(
         str(fast_kdf_alg or kdf_alg).strip().upper(),
@@ -91,6 +132,12 @@ def _derive_sqlcipher_keys(
     )
 
     key_str = str(db_key or "").strip()
+    cache_key = (hashlib.sha256(key_str.encode("utf-8")).digest(), bytes(salt), int(kdf_iter), kdf_hash, fast_hash)
+    with _KDF_CACHE_LOCK:
+        hit = _KDF_CACHE.get(cache_key)
+        if hit is not None:
+            return hit
+
     m_raw = _RAW_HEX_KEY_RE.match(key_str)
     if m_raw:
         enc_key = bytes.fromhex(m_raw.group(1))
@@ -105,6 +152,10 @@ def _derive_sqlcipher_keys(
 
     hmac_salt = bytes(b ^ 0x3A for b in salt)
     hmac_key = hashlib.pbkdf2_hmac(fast_hash, enc_key, hmac_salt, 2, dklen=32)
+    with _KDF_CACHE_LOCK:
+        if len(_KDF_CACHE) > 64:
+            _KDF_CACHE.clear()
+        _KDF_CACHE[cache_key] = (enc_key, hmac_key)
     return enc_key, hmac_key
 
 
@@ -348,28 +399,32 @@ def decrypt_sqlcipher_db_pure_python(
     total_pages = len(body) // page_size
     bad_pages = 0
 
-    out = bytearray()
+    body_mv = memoryview(body)
+    out = bytearray(total_pages * page_size)
+    aes_alg = algorithms.AES(enc_key)
+    pack_pgno = struct.Struct("<I").pack
     for idx in range(total_pages):
         pgno = idx + 1
-        page = body[idx * page_size : (idx + 1) * page_size]
-        iv = page[usable : usable + 16]
+        off = idx * page_size
+        page = body_mv[off : off + page_size]
+        iv = bytes(page[usable : usable + 16])
         stored_mac = page[usable + 16 : usable + 16 + digest_len]
         if pgno == 1:
-            dec = _aes256_cbc_decrypt(enc_key, iv, page[16:usable])
-            out.extend(SQLITE_HEADER)
-            out.extend(dec)
-            out.extend(b"\x00" * reserve_size)
+            dec = Cipher(aes_alg, modes.CBC(iv)).decryptor()
+            plain_body = dec.update(page[16:usable]) + dec.finalize()
+            out[off : off + 16] = SQLITE_HEADER
+            out[off + 16 : off + usable] = plain_body
         else:
-            calc_mac = _compute_page_hmac(hmac_key, page[0 : usable + 16], pgno, hmac_hash_name)
-            if not hmac.compare_digest(calc_mac, stored_mac):
+            hm = hmac.new(hmac_key, page[0 : usable + 16], hmac_hash_name)
+            hm.update(pack_pgno(pgno))
+            if not hmac.compare_digest(hm.digest(), stored_mac):
                 bad_pages += 1
-                out.extend(b"\x00" * page_size)
                 continue
-            dec = _aes256_cbc_decrypt(enc_key, iv, page[0:usable])
-            out.extend(dec)
-            out.extend(b"\x00" * reserve_size)
+            dec = Cipher(aes_alg, modes.CBC(iv)).decryptor()
+            plain_body = dec.update(page[0:usable]) + dec.finalize()
+            out[off : off + usable] = plain_body
 
-    dst.write_bytes(bytes(out))
+    dst.write_bytes(out)
     return {
         "mode": "pure_python_sqlcipher",
         "total_pages": total_pages,
@@ -480,8 +535,8 @@ class QQLocalDBReader:
 
         out_plain = tmp_dir / "decrypted_nt_msg.db"
 
-        # Try optional native sqlcipher3 on stripped copy if available
-        if self.db_key:
+        # Try optional native sqlcipher3 ONLY if actually installed (avoids double full-file copy on Windows)
+        if self.db_key and _HAS_NATIVE_SQLCIPHER3:
             stripped = tmp_dir / "stripped_nt_msg.db"
             raw_bytes = shadow_src.read_bytes()
             skip = max(0, self.header_skip_bytes)
@@ -513,6 +568,99 @@ class QQLocalDBReader:
         )
         meta["source_path"] = str(src)
         return out_plain, meta
+
+    def _source_signature(self, src: Path) -> tuple[Any, ...]:
+        st = os.stat(src)
+        wal = Path(str(src) + "-wal")
+        try:
+            wst = os.stat(wal)
+            wm, ws = wst.st_mtime_ns, wst.st_size
+        except OSError:
+            wm, ws = 0, 0
+        key_hash = hashlib.sha256(self.db_key.encode("utf-8")).digest()[:12]
+        return (
+            str(src.resolve()).lower(),
+            st.st_mtime_ns,
+            st.st_size,
+            wm,
+            ws,
+            key_hash,
+            self.header_skip_bytes,
+            self.page_size,
+            self.kdf_iter,
+            self.hmac_alg,
+            self.kdf_alg,
+        )
+
+    @contextmanager
+    def _lease_cached_readable_sqlite(self) -> Iterator[tuple[Path, dict[str, Any]]]:
+        """Borrow a ref-counted read-only decrypted snapshot so concurrent eviction never races."""
+        src = self._resolve_db_path()
+        if src is None or not src.is_file():
+            raise FileNotFoundError(
+                "未找到本地 QQNT 数据库文件（nt_msg.db / nt_msg_plain.db），请点击自动探测或手动选择路径。"
+            )
+        sig = self._source_signature(src)
+        entry: dict[str, Any] | None = None
+        meta_out: dict[str, Any] = {}
+        with _SNAPSHOT_CACHE_LOCK:
+            _sweep_pending_snapshot_dirs_locked()
+            hit = _SNAPSHOT_CACHE.get(sig)
+            if hit is not None and hit["path"].is_file():
+                hit["refs"] = int(hit.get("refs", 0)) + 1
+                entry = hit
+                meta_out = dict(hit["meta"])
+                meta_out["cache_hit"] = True
+
+        if entry is None:
+            cache_dir = Path(tempfile.mkdtemp(prefix="qq_nt_snap_"))
+            try:
+                plain_path, meta = self._prepare_readable_sqlite(cache_dir)
+            except Exception:
+                if not _try_remove_dir(cache_dir):
+                    with _SNAPSHOT_CACHE_LOCK:
+                        _SNAPSHOT_PENDING_CLEANUP.add(cache_dir)
+                raise
+
+            with _SNAPSHOT_CACHE_LOCK:
+                existing = _SNAPSHOT_CACHE.get(sig)
+                if existing is not None and existing["path"].is_file():
+                    existing["refs"] = int(existing.get("refs", 0)) + 1
+                    entry = existing
+                    meta_out = dict(existing["meta"])
+                    meta_out["cache_hit"] = True
+                    if not _try_remove_dir(cache_dir):
+                        _SNAPSHOT_PENDING_CLEANUP.add(cache_dir)
+                else:
+                    src_key = sig[0]
+                    stale_keys = [k for k in _SNAPSHOT_CACHE if k[0] == src_key and k != sig]
+                    for sk in stale_keys:
+                        old_entry = _SNAPSHOT_CACHE.pop(sk)
+                        old_entry["evicted"] = True
+                        if int(old_entry.get("refs", 0)) <= 0:
+                            old_dir = old_entry["dir"]
+                            if not _try_remove_dir(old_dir):
+                                _SNAPSHOT_PENDING_CLEANUP.add(old_dir)
+                    entry = {
+                        "path": plain_path,
+                        "dir": cache_dir,
+                        "meta": dict(meta),
+                        "refs": 1,
+                        "evicted": False,
+                    }
+                    _SNAPSHOT_CACHE[sig] = entry
+                    meta_out = dict(meta)
+
+        try:
+            yield entry["path"], meta_out
+        finally:
+            with _SNAPSHOT_CACHE_LOCK:
+                entry["refs"] = max(0, int(entry.get("refs", 1)) - 1)
+                if entry.get("evicted") and entry["refs"] == 0:
+                    d = entry["dir"]
+                    if not _try_remove_dir(d):
+                        _SNAPSHOT_PENDING_CLEANUP.add(d)
+                _sweep_pending_snapshot_dirs_locked()
 
     @staticmethod
     def _open_readonly(db_file: Path) -> sqlite3.Connection:
@@ -583,9 +731,8 @@ class QQLocalDBReader:
     def test_connection(self) -> dict[str, Any]:
         """Verify database readability/decryption and report message/group statistics."""
         t0 = time.perf_counter()
-        with tempfile.TemporaryDirectory(prefix="qq_nt_test_") as tmp:
-            try:
-                plain_path, meta = self._prepare_readable_sqlite(Path(tmp))
+        try:
+            with self._lease_cached_readable_sqlite() as (plain_path, meta):
                 conn = self._open_readonly(plain_path)
                 try:
                     tables = self._list_tables(conn)
@@ -605,13 +752,13 @@ class QQLocalDBReader:
                             )
                 finally:
                     conn.close()
-            except Exception as exc:
-                return {
-                    "ok": False,
-                    "source_mode": "local_db",
-                    "latency_ms": int((time.perf_counter() - t0) * 1000),
-                    "message": f"本地 QQNT 数据库读取失败：{exc}",
-                }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "source_mode": "local_db",
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+                "message": f"本地 QQNT 数据库读取失败：{exc}",
+            }
 
         latency_ms = int((time.perf_counter() - t0) * 1000)
         decrypt_mode = meta.get("mode", "plaintext")
@@ -638,13 +785,12 @@ class QQLocalDBReader:
         since_ts: int,
         limit: int = 500,
     ) -> list[QQMessage]:
-        """Read and decode recent QQNT messages since `since_ts` (Unix seconds)."""
+        """Read and decode recent QQNT messages since `since_ts` (Unix seconds) using snapshot cache."""
         results: list[QQMessage] = []
         since_val = int(since_ts or 0)
         lim = max(1, int(limit or 500))
 
-        with tempfile.TemporaryDirectory(prefix="qq_nt_read_") as tmp:
-            plain_path, _meta = self._prepare_readable_sqlite(Path(tmp))
+        with self._lease_cached_readable_sqlite() as (plain_path, _meta):
             conn = self._open_readonly(plain_path)
             try:
                 tables = self._list_tables(conn)

@@ -61,6 +61,10 @@ class TodoStore:
     def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=15)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA temp_store=MEMORY")
+        conn.execute("PRAGMA cache_size=-16000")
+        conn.execute("PRAGMA busy_timeout=15000")
         try:
             with conn:
                 yield conn
@@ -68,6 +72,14 @@ class TodoStore:
             conn.close()
 
     def _init_schema(self) -> None:
+        conn = sqlite3.connect(str(self.db_path), timeout=15)
+        try:
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.Error:
+                pass
+        finally:
+            conn.close()
         with self._connect() as conn:
             conn.executescript(
                 """

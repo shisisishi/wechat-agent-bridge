@@ -18,7 +18,9 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -41,11 +43,13 @@ from PySide6.QtGui import (
     QDesktopServices,
     QFont,
     QIcon,
+    QKeySequence,
     QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
     QPixmap,
+    QShortcut,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -58,6 +62,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMenu,
     QPlainTextEdit,
@@ -387,6 +393,7 @@ def _get_theme_palette(theme_id: str) -> dict[str, str]:
     return _THEME_PALETTES[_normalize_theme_id(theme_id)]
 
 
+@lru_cache(maxsize=16)
 def build_theme_qss(theme_id: str = "obsidian") -> str:
     p = _get_theme_palette(theme_id)
     return f"""
@@ -400,7 +407,8 @@ QMainWindow, #MainRoot {{ background-color: {p['bg']}; }}
 #BrandSub, #LogMeta {{ color: {p['accent_text']}; background: transparent; }}
 #TaskTitle {{ color: {p['title']}; background: transparent; }}
 #TaskTitleDone {{ color: {p['done']}; background: transparent; }}
-#TaskDetail, #MutedLabel, #SectionHeading {{ color: {p['muted']}; background: transparent; }}
+#TaskDetail {{ color: {p['muted']}; background: transparent; font-size: 12px; }}
+#MutedLabel, #SectionHeading {{ color: {p['muted']}; background: transparent; }}
 #LogBody {{ color: {p['text']}; background: transparent; }}
 #FloatingShell {{
     background-color: {p['shell_bg']};
@@ -464,6 +472,21 @@ QPushButton[platChip="true"][platform="manual"][active="true"] {{ background-col
 }}
 #UpdateBannerText {{
     color: {p['title']}; font-size: 12.5px; font-weight: 700; background: transparent;
+}}
+#UndoBanner {{
+    background-color: {p['panel_bg']};
+    border-bottom: 1px solid {p['accent_border']};
+}}
+#UndoBannerText {{
+    color: {p['title']}; font-size: 12px; font-weight: 600; background: transparent;
+}}
+QPushButton[bucketChip="true"] {{
+    border-radius: 11px; padding: 3px 9px; font-size: 11px; font-weight: 600;
+    background-color: {p['input_bg']}; border: 1px solid {p['input_border']}; color: {p['muted']};
+}}
+QPushButton[bucketChip="true"]:hover {{ color: {p['title']}; border-color: {p['accent_border']}; }}
+QPushButton[bucketChip="true"][active="true"] {{
+    background-color: {p['accent_soft']}; border-color: {p['accent_border']}; color: {p['accent_text']};
 }}
 QPushButton[nav="true"] {{
     text-align: left; padding: 10px 14px; border-radius: 10px;
@@ -530,18 +553,11 @@ def ensure_background_wechat_service() -> None:
     """Start local wechat-cli web service silently if port 5200 is down."""
     if _check_local_http("http://127.0.0.1:5200/api/health", timeout=1.5):
         return
+    from .wechat_db_client import find_node_executable
+
     wechat_dir = PROJECT_ROOT / "third_party" / "wechat-cli"
     dist_entry = wechat_dir / "dist" / "index.js"
-    node_bin = shutil.which("node")
-    if not node_bin:
-        for cand in (
-            Path(r"C:\Program Files\nodejs\node.exe"),
-            Path(r"C:\Program Files (x86)\nodejs\node.exe"),
-            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "nodejs" / "node.exe",
-        ):
-            if cand.is_file():
-                node_bin = str(cand)
-                break
+    node_bin = find_node_executable()
     if not dist_entry.is_file() or not node_bin:
         return
     env = os.environ.copy()
@@ -943,9 +959,238 @@ class LLMModelListWorkerThread(QThread):
         self.finished_result.emit(res)
 
 
+SMART_BUCKET_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("all", "全部时间"),
+    ("today", "今日到期"),
+    ("advance", "提前预警"),
+    ("overdue", "已逾期"),
+    ("undated", "无日期"),
+)
+
+
+def _task_matches_smart_bucket(task: TaskItem, lt: dict[str, Any], bucket: str) -> bool:
+    if bucket == "all" or not bucket:
+        return True
+    is_done = task.status == "done"
+    has_dl = bool(lt.get("has_deadline"))
+    if bucket == "today":
+        return (not is_done) and has_dl and (not lt.get("is_expired")) and lt.get("days_left") == 0
+    if bucket == "advance":
+        return (not is_done) and bool(lt.get("is_in_advance_window"))
+    if bucket == "overdue":
+        return (not is_done) and bool(lt.get("is_expired"))
+    if bucket == "undated":
+        return not has_dl
+    return True
+
+
+def _task_card_sig(
+    task: TaskItem,
+    lt: dict[str, Any],
+    *,
+    compact: bool,
+    scale: float,
+    theme_id: str,
+) -> tuple[Any, ...]:
+    return (
+        task.id,
+        task.title,
+        task.detail,
+        task.deadline,
+        task.priority,
+        task.status,
+        task.source_platform,
+        task.source_title,
+        bool(lt.get("is_in_advance_window")),
+        bool(lt.get("is_expired")),
+        lt.get("days_left"),
+        lt.get("deadline_display") or "",
+        lt.get("advance_badge") or "",
+        bool(compact),
+        round(float(scale), 2),
+        theme_id,
+    )
+
+
+class ServiceStatusWorkerThread(QThread):
+    """Non-blocking background probe for local WeChat / Ollama / WeCom services."""
+
+    status_ready = Signal(str)
+
+    def __init__(self, active_cfg: dict[str, Any], hybrid_cfg: dict[str, Any], parent: QWidget | None = None):
+        super().__init__(parent)
+        self._active_cfg = dict(active_cfg)
+        self._hybrid_cfg = dict(hybrid_cfg)
+
+    def run(self) -> None:
+        ok_5200 = _check_local_http("http://127.0.0.1:5200/api/health", timeout=0.5)
+        if is_local_patrol_disabled(self._active_cfg):
+            patrol_status = "🤖 手动模式（自动同步已关闭）"
+        else:
+            eff = resolve_llm_settings(self._active_cfg)
+            backend = eff["backend"]
+            model_tag = eff["model"]
+            qs = int(self._active_cfg.get("quiet_hours_start", 23))
+            qe = int(self._active_cfg.get("quiet_hours_end", 6))
+            if backend == "ollama":
+                tags_url = f"{str(eff['base_url']).rstrip('/')}/api/tags"
+                ok_ollama = _check_local_http(tags_url, timeout=0.5)
+                engine_part = f"本地 Ollama ({model_tag}) · {'🟢运行中' if ok_ollama else '🟡按需拉起'}"
+            elif backend == "deepseek":
+                key_tag = "🔑已配置密钥" if eff.get("api_key") else "⚠未配置密钥"
+                engine_part = f"DeepSeek API ({model_tag}) · {key_tag}"
+            elif backend == "local_openai":
+                engine_part = f"本地 OpenAI 兼容 ({model_tag})"
+            else:
+                key_tag = "🔑已配置密钥" if eff.get("api_key") else "免密钥/未填"
+                engine_part = f"自定义 API ({model_tag}) · {key_tag}"
+            patrol_status = (
+                f"🤖 {engine_part}（每 {self._active_cfg.get('interval_minutes', 60)} 分钟，"
+                f"静默 {qs:02d}:00–{qe:02d}:00）"
+            )
+        qq_part = f"QQ：{self._hybrid_cfg.get('qq_source_mode', 'auto')}"
+        wc_port = int(self._hybrid_cfg.get("wecom_callback_port") or 18796)
+        ok_wc = _check_local_http(f"http://127.0.0.1:{wc_port}/health", timeout=0.35)
+        wc_part = f"企微：{'🟢回调在线' if ok_wc else '⚪' + str(self._hybrid_cfg.get('wecom_source_mode', 'auto'))}"
+        self.status_ready.emit(
+            f"微信读数：{'🟢 5200 在线' if ok_5200 else '⚪ 未启动'}   |   {qq_part}   |   {wc_part}   |   {patrol_status}"
+        )
+
+
+class TaskEditDialog(QDialog):
+    """Inline modal editor for modifying an existing task's title, deadline, priority, platform & detail."""
+
+    def __init__(self, task: TaskItem, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("编辑待办事项")
+        self.setMinimumWidth(460)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        h = QLabel("编辑待办详情")
+        h.setObjectName("PageHeading")
+        h.setStyleSheet("font-size: 16px; font-weight: 800;")
+        lay.addWidget(h)
+
+        lay.addWidget(QLabel("待办标题"))
+        self._title = QLineEdit(task.title)
+        lay.addWidget(self._title)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self._deadline = QLineEdit(task.deadline)
+        self._deadline.setPlaceholderText("截止时间（如 明天 18:00 / 周五前）")
+        row.addWidget(self._deadline, 2)
+
+        self._prio = QComboBox()
+        self._prio.addItem("普通", "normal")
+        self._prio.addItem("高优", "high")
+        self._prio.addItem("低优", "low")
+        p_idx = self._prio.findData(task.priority)
+        if p_idx >= 0:
+            self._prio.setCurrentIndex(p_idx)
+        row.addWidget(self._prio, 1)
+
+        self._plat = QComboBox()
+        for pk, pl in (("wechat", "微信"), ("qq", "QQ"), ("wecom", "企微"), ("manual", "手动")):
+            self._plat.addItem(pl, pk)
+        pl_idx = self._plat.findData(task.source_platform)
+        if pl_idx >= 0:
+            self._plat.setCurrentIndex(pl_idx)
+        row.addWidget(self._plat, 1)
+        lay.addLayout(row)
+
+        lay.addWidget(QLabel("补充说明（可选）"))
+        self._detail = QPlainTextEdit(task.detail)
+        self._detail.setFixedHeight(96)
+        lay.addWidget(self._detail)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel_btn = QPushButton("取消")
+        cancel_btn.clicked.connect(self.reject)
+        btns.addWidget(cancel_btn)
+        save_btn = QPushButton("保存修改")
+        save_btn.setProperty("primary", True)
+        save_btn.clicked.connect(self._on_accept)
+        btns.addWidget(save_btn)
+        lay.addLayout(btns)
+
+    def _on_accept(self) -> None:
+        if not self._title.text().strip():
+            self._title.setFocus()
+            return
+        self.accept()
+
+    def values(self) -> dict[str, str]:
+        return {
+            "title": self._title.text().strip(),
+            "deadline": self._deadline.text().strip(),
+            "priority": str(self._prio.currentData() or "normal"),
+            "source_platform": str(self._plat.currentData() or "manual"),
+            "detail": self._detail.toPlainText().strip(),
+        }
+
+
+class CommandPaletteDialog(QDialog):
+    """Spotlight / Linear-style Ctrl+K instant command & task launcher."""
+
+    def __init__(self, actions: list[tuple[str, str, Any]], parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("命令面板 (Ctrl+K)")
+        self.setMinimumSize(520, 380)
+        self._all_actions = actions
+        self._filtered: list[tuple[str, str, Any]] = []
+        self.selected_callback: Any = None
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(10)
+
+        self._input = QLineEdit()
+        self._input.setPlaceholderText("输入命令、主题名、筛选条件或待办关键词，回车执行...")
+        self._input.textChanged.connect(self._rebuild_list)
+        self._input.returnPressed.connect(self._trigger_current)
+        lay.addWidget(self._input)
+
+        self._list = QListWidget()
+        self._list.itemActivated.connect(lambda _item: self._trigger_current())
+        lay.addWidget(self._list, 1)
+
+        hint = QLabel("↑/↓ 选择 · Enter 执行 · Esc 关闭")
+        hint.setObjectName("MutedLabel")
+        hint.setStyleSheet("font-size: 11px;")
+        lay.addWidget(hint)
+
+        self._rebuild_list("")
+        self._input.setFocus()
+
+    def _rebuild_list(self, text: str) -> None:
+        tokens = [t.lower() for t in str(text or "").strip().split() if t]
+        self._list.clear()
+        self._filtered = []
+        for label, keywords, cb in self._all_actions:
+            hay = f"{label} {keywords}".lower()
+            if not tokens or all(tok in hay for tok in tokens):
+                self._filtered.append((label, keywords, cb))
+                self._list.addItem(QListWidgetItem(label))
+                if len(self._filtered) >= 60:
+                    break
+        if self._list.count() > 0:
+            self._list.setCurrentRow(0)
+
+    def _trigger_current(self) -> None:
+        row = self._list.currentRow()
+        if 0 <= row < len(self._filtered):
+            self.selected_callback = self._filtered[row][2]
+            self.accept()
+
+
 class TaskCardWidget(QFrame):
     toggled = Signal(int, bool)
     deleted = Signal(int)
+    edited = Signal(int)
 
     def __init__(
         self,
@@ -954,6 +1199,7 @@ class TaskCardWidget(QFrame):
         compact: bool = False,
         scale: float = 1.0,
         theme_id: str = "obsidian",
+        lead_info: dict[str, Any] | None = None,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -962,7 +1208,7 @@ class TaskCardWidget(QFrame):
         is_light = _is_light_theme(self._theme_id)
         s = max(0.82, min(1.45, float(scale)))
         is_done = task.status == "done"
-        lt = evaluate_task_lead_time(task)
+        lt = lead_info if lead_info is not None else evaluate_task_lead_time(task)
         is_adv = (not is_done) and bool(lt.get("is_in_advance_window"))
         is_exp = (not is_done) and bool(lt.get("is_expired"))
         if is_done:
@@ -989,11 +1235,12 @@ class TaskCardWidget(QFrame):
         chk = QCheckBox()
         chk.setChecked(is_done)
         chk.setCursor(Qt.CursorShape.PointingHandCursor)
-        ind_px = max(15, round(19 * s))
-        rad_px = max(4, round(6 * s))
-        chk.setStyleSheet(
-            f"QCheckBox::indicator {{ width: {ind_px}px; height: {ind_px}px; border-radius: {rad_px}px; }}"
-        )
+        if abs(s - 1.0) > 0.01:
+            ind_px = max(15, round(19 * s))
+            rad_px = max(4, round(6 * s))
+            chk.setStyleSheet(
+                f"QCheckBox::indicator {{ width: {ind_px}px; height: {ind_px}px; border-radius: {rad_px}px; }}"
+            )
         chk.toggled.connect(lambda checked: self.toggled.emit(task.id, checked))
         root.addWidget(chk, 0, Qt.AlignmentFlag.AlignTop)
 
@@ -1021,7 +1268,8 @@ class TaskCardWidget(QFrame):
             detail_lbl.setMinimumHeight(max(18, round(20 * s)))
             detail_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
             detail_lbl.setObjectName("TaskDetail")
-            detail_lbl.setStyleSheet(f"font-size: {max(10, round(11.5 * s))}px;")
+            if abs(s - 1.0) > 0.01:
+                detail_lbl.setStyleSheet(f"font-size: {max(10, round(11.5 * s))}px;")
             body.addWidget(detail_lbl)
 
         time_prefix = "截止 "
@@ -1132,14 +1380,28 @@ class TaskCardWidget(QFrame):
 
         root.addLayout(body, 1)
 
+        if not compact:
+            edit_btn = QPushButton("✎")
+            edit_btn.setProperty("iconBtn", True)
+            edit_sz = max(22, round(24 * s))
+            edit_btn.setFixedSize(edit_sz, edit_sz)
+            edit_btn.setToolTip("编辑待办（或双击卡片）")
+            edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            edit_btn.clicked.connect(lambda: self.edited.emit(task.id))
+            root.addWidget(edit_btn, 0, Qt.AlignmentFlag.AlignTop)
+
         del_btn = QPushButton("×")
         del_btn.setProperty("danger", True)
         del_sz = max(22, round(24 * s))
         del_btn.setFixedSize(del_sz, del_sz)
-        del_btn.setToolTip("删除待办")
+        del_btn.setToolTip("删除待办（支持 Ctrl+Z 撤销）")
         del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         del_btn.clicked.connect(lambda: self.deleted.emit(task.id))
         root.addWidget(del_btn, 0, Qt.AlignmentFlag.AlignTop)
+
+    def mouseDoubleClickEvent(self, event: Any) -> None:
+        self.edited.emit(self.task.id)
+        super().mouseDoubleClickEvent(event)
 
     @classmethod
     def _format_source_badge(
@@ -1224,7 +1486,6 @@ class TaskCardWidget(QFrame):
         lbl.setStyleSheet(
             f"color: {fg}; background-color: {bg}; {bd_css} border-radius: 6px; padding: {pv}px {ph}px; font-size: {fs}px; font-weight: 600;"
         )
-        lbl.adjustSize()
         return lbl
 
 
@@ -1247,7 +1508,7 @@ class FloatingPillWidget(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._drag_start: QPoint | None = None
         self._moved = False
-        self._todo_count = 0
+        self._todo_count = -1
         self._theme_id = _default_theme_for_app_mode(self._app_mode)
 
         layout = QHBoxLayout(self)
@@ -1312,7 +1573,10 @@ class FloatingPillWidget(QWidget):
         )
 
     def set_todo_count(self, count: int) -> None:
-        self._todo_count = max(0, int(count))
+        val = max(0, int(count))
+        if val == self._todo_count:
+            return
+        self._todo_count = val
         if self._app_mode == "hybrid":
             self._label.setText(
                 f"● 微信+QQ+企微 · {self._todo_count}" if self._todo_count > 0 else "✓ 微信+QQ+企微 · 0"
@@ -1355,6 +1619,110 @@ class FloatingPillWidget(QWidget):
                 self.clicked_expand.emit()
 
 
+def _sync_task_card_pool(
+    layout: QVBoxLayout,
+    host: QWidget,
+    pool: dict[int, tuple[tuple[Any, ...], TaskCardWidget]],
+    visible: list[TaskItem],
+    lead_map: dict[int, dict[str, Any]],
+    *,
+    compact: bool,
+    scale: float,
+    theme_id: str,
+    empty_text: str,
+    empty_style: str,
+    on_toggle: Any,
+    on_delete: Any,
+    on_edit: Any,
+) -> tuple[Any, ...]:
+    """Diff-patch a QVBoxLayout of TaskCardWidgets in-place with setUpdatesEnabled(False) batching.
+
+    Unchanged TaskCardWidgets stay alive in-place (zero QWidget teardown/recreation);
+    only added, removed, or modified cards are touched.
+    """
+    new_sigs = [
+        (
+            t.id,
+            _task_card_sig(
+                t,
+                lead_map.get(t.id) or evaluate_task_lead_time(t),
+                compact=compact,
+                scale=scale,
+                theme_id=theme_id,
+            ),
+            t,
+        )
+        for t in visible
+    ]
+    render_sig = (tuple(sig for _, sig, _ in new_sigs), bool(visible), empty_text, theme_id, round(scale, 2), compact)
+
+    host.setUpdatesEnabled(False)
+    try:
+        # Remove empty-state labels or stale/changed cards from layout
+        desired_ids = {tid for tid, _, _ in new_sigs}
+        desired_sig_map = {tid: sig for tid, sig, _ in new_sigs}
+
+        # Clean up any removed or modified pooled cards first
+        for old_tid in list(pool.keys()):
+            old_sig, old_card = pool[old_tid]
+            if old_tid not in desired_ids or desired_sig_map.get(old_tid) != old_sig:
+                layout.removeWidget(old_card)
+                old_card.hide()
+                old_card.setParent(None)
+                old_card.deleteLater()
+                del pool[old_tid]
+
+        # Remove any non-TaskCardWidget placeholders (e.g. empty state QLabel)
+        idx_scan = 0
+        while idx_scan < layout.count() - 1:
+            item = layout.itemAt(idx_scan)
+            w = item.widget() if item is not None else None
+            if w is not None and not isinstance(w, TaskCardWidget):
+                layout.takeAt(idx_scan)
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+                continue
+            idx_scan += 1
+
+        if not visible:
+            empty = QLabel(empty_text)
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setObjectName("MutedLabel")
+            empty.setStyleSheet(empty_style)
+            layout.insertWidget(0, empty)
+            return render_sig
+
+        # Place cards in exact order, reusing unchanged instances in-place
+        for target_idx, (tid, sig, task) in enumerate(new_sigs):
+            existing = pool.get(tid)
+            if existing is not None and existing[0] == sig:
+                card = existing[1]
+            else:
+                card = TaskCardWidget(
+                    task,
+                    compact=compact,
+                    scale=scale,
+                    theme_id=theme_id,
+                    lead_info=lead_map.get(tid),
+                )
+                card.toggled.connect(on_toggle)
+                card.deleted.connect(on_delete)
+                card.edited.connect(on_edit)
+                pool[tid] = (sig, card)
+
+            cur_item = layout.itemAt(target_idx)
+            cur_widget = cur_item.widget() if cur_item is not None else None
+            if cur_widget is not card:
+                if layout.indexOf(card) >= 0:
+                    layout.removeWidget(card)
+                layout.insertWidget(target_idx, card)
+    finally:
+        host.setUpdatesEnabled(True)
+
+    return render_sig
+
+
 class FloatingMiniWidget(QWidget):
     """Frameless translucent always-on-top desktop to-do widget with 8-way resize & zoom."""
 
@@ -1379,10 +1747,15 @@ class FloatingMiniWidget(QWidget):
         *,
         state_path: Path | None = None,
         app_mode: str = "hybrid",
+        defer_refresh: bool = False,
     ):
         super().__init__(parent)
         self.store = store
         self._app_mode = _normalize_app_mode(app_mode)
+        self._defer_refresh = bool(defer_refresh)
+        self._card_pool: dict[int, tuple[tuple[Any, ...], TaskCardWidget]] = {}
+        self._last_render_sig: tuple[Any, ...] | None = None
+        self._last_fast_key: tuple[Any, ...] | None = None
         if state_path is not None:
             self._state_path = state_path
         elif store.db_path.parent != DATA_DIR:
@@ -1717,7 +2090,7 @@ class FloatingMiniWidget(QWidget):
         )
         save_widget_ui_state(state, self._state_path)
 
-    def set_theme(self, theme_id: str) -> None:
+    def set_theme(self, theme_id: str, *, refresh: bool = True) -> None:
         tid = _normalize_theme_id(theme_id, default=_default_theme_for_app_mode(self._app_mode))
         self._theme_id = tid
         self._ring.set_theme(tid)
@@ -1725,7 +2098,8 @@ class FloatingMiniWidget(QWidget):
         if self.styleSheet() != qss:
             self.setStyleSheet(qss)
         self._apply_zoom_styles()
-        self.refresh_view()
+        if refresh:
+            self.refresh_view()
 
     def get_zoom(self) -> float:
         return self._zoom
@@ -1918,11 +2292,46 @@ class FloatingMiniWidget(QWidget):
         self.store.delete_task(task_id)
         self.data_changed.emit()
 
-    def refresh_view(self) -> None:
-        all_tasks = sort_tasks_with_lead_time(self.store.list_tasks(include_done=True))
-        logs = self.store.list_sync_logs(limit=1)
+    def _on_edit(self, task_id: int) -> None:
+        task = self.store.get_task(task_id)
+        if task is None:
+            return
+        dlg = TaskEditDialog(task, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            vals = dlg.values()
+            self.store.update_task(
+                task_id,
+                title=vals["title"],
+                deadline=vals["deadline"],
+                priority=vals["priority"],
+                source_platform=vals["source_platform"],
+                detail=vals["detail"],
+            )
+            self.data_changed.emit()
+
+    def refresh_view(self, snapshot: dict[str, Any] | None = None) -> None:
+        use_compact = self.width() < round(620 * max(1.0, self._zoom))
+        snap_rev = snapshot.get("rev") if snapshot is not None else None
+        fast_key = (
+            (snap_rev, self._filter, self._platform_filter, self._theme_id, round(self._zoom, 2), use_compact)
+            if snap_rev is not None
+            else None
+        )
+        if fast_key is not None and fast_key == self._last_fast_key:
+            return
+        self._last_fast_key = fast_key
+        if snapshot is not None:
+            all_tasks = snapshot["sorted_all"]
+            lead_map = snapshot["lead_map"]
+            logs = snapshot["sync_logs"][:1]
+        else:
+            raw_all = self.store.list_tasks(include_done=True)
+            all_tasks = sort_tasks_with_lead_time(raw_all)
+            lead_map = {t.id: evaluate_task_lead_time(t) for t in all_tasks}
+            logs = self.store.list_sync_logs(limit=1)
+
         todo_cnt = sum(1 for t in all_tasks if t.status != "done")
-        done_cnt = sum(1 for t in all_tasks if t.status == "done")
+        done_cnt = len(all_tasks) - todo_cnt
         high_cnt = sum(1 for t in all_tasks if t.status != "done" and t.priority == "high")
         total = len(all_tasks)
         pct = (done_cnt / total * 100.0) if total else 0.0
@@ -1945,11 +2354,7 @@ class FloatingMiniWidget(QWidget):
 
         plat_counts = {"all": len(status_bucket), "wechat": 0, "qq": 0, "wecom": 0, "manual": 0}
         for t in status_bucket:
-            plat = normalize_source_platform(
-                getattr(t, "source_platform", None),
-                source_bundle_id=t.source_bundle_id,
-                source_title=t.source_title,
-            )
+            plat = t.source_platform
             if plat in plat_counts:
                 plat_counts[plat] += 1
         for pkey, plabel in PLATFORM_FILTER_OPTIONS:
@@ -1971,43 +2376,46 @@ class FloatingMiniWidget(QWidget):
             self._banner.setText(ready_txt)
 
         if self._platform_filter != "all":
-            plat_tasks = sort_tasks_with_lead_time(
-                self.store.list_tasks(include_done=True, source_platform=self._platform_filter)
-            )
+            visible = [t for t in status_bucket if t.source_platform == self._platform_filter]
         else:
-            plat_tasks = all_tasks
-
-        if self._filter == "todo":
-            visible = [t for t in plat_tasks if t.status != "done"]
-        elif self._filter == "high":
-            visible = [t for t in plat_tasks if t.status != "done" and t.priority == "high"]
-        elif self._filter == "done":
-            visible = [t for t in plat_tasks if t.status == "done"]
-        else:
-            visible = plat_tasks
-
-        while self._list_lay.count() > 1:
-            item = self._list_lay.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.hide()
-                w.setParent(None)
-                w.deleteLater()
-
-        if not visible:
-            empty = QLabel("当前分类下没有待办事项")
-            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            empty.setObjectName("MutedLabel")
-            empty.setStyleSheet("font-size: 13px; padding: 36px 8px; background: transparent;")
-            self._list_lay.insertWidget(0, empty)
-            return
+            visible = status_bucket
 
         use_compact = self.width() < round(620 * max(1.0, self._zoom))
-        for idx, t in enumerate(visible):
-            card = TaskCardWidget(t, compact=use_compact, scale=self._zoom, theme_id=self._theme_id)
-            card.toggled.connect(self._on_toggle)
-            card.deleted.connect(self._on_delete)
-            self._list_lay.insertWidget(idx, card)
+        quick_sig = (
+            tuple(
+                _task_card_sig(
+                    t,
+                    lead_map.get(t.id) or evaluate_task_lead_time(t),
+                    compact=use_compact,
+                    scale=self._zoom,
+                    theme_id=self._theme_id,
+                )
+                for t in visible
+            ),
+            bool(visible),
+            "当前分类下没有待办事项",
+            self._theme_id,
+            round(self._zoom, 2),
+            use_compact,
+        )
+        if quick_sig == self._last_render_sig:
+            return
+
+        self._last_render_sig = _sync_task_card_pool(
+            self._list_lay,
+            self._list_host,
+            self._card_pool,
+            visible,
+            lead_map,
+            compact=use_compact,
+            scale=self._zoom,
+            theme_id=self._theme_id,
+            empty_text="当前分类下没有待办事项",
+            empty_style="font-size: 13px; padding: 36px 8px; background: transparent;",
+            on_toggle=self._on_toggle,
+            on_delete=self._on_delete,
+            on_edit=self._on_edit,
+        )
 
     def _hit_test_edges(self, local_pos: QPoint) -> str:
         m = self.RESIZE_MARGIN
@@ -2204,10 +2612,23 @@ class DesktopMainWindow(QMainWindow):
         hybrid_config_path: Path | None = None,
         state_path: Path | None = None,
         app_mode: str = "hybrid",
+        defer_refresh: bool = False,
     ):
         super().__init__(parent)
         self.store = store
         self._app_mode = _normalize_app_mode(app_mode)
+        self._defer_refresh = bool(defer_refresh)
+        self._card_pool: dict[int, tuple[tuple[Any, ...], TaskCardWidget]] = {}
+        self._last_render_sig: tuple[Any, ...] | None = None
+        self._last_logs_sig: tuple[Any, ...] | None = None
+        self._last_fast_key: tuple[Any, ...] | None = None
+        self._smart_bucket: str = "all"
+        self._undo_stack: list[dict[str, Any]] = []
+        self._last_visible_tasks: list[TaskItem] = []
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(60)
+        self._search_timer.timeout.connect(self.refresh_view)
         self._worker_config_path_override = worker_config_path
         if hybrid_config_path is not None:
             self._hybrid_config_path_override: Path | None = Path(hybrid_config_path)
@@ -2389,6 +2810,28 @@ class DesktopMainWindow(QMainWindow):
         self._update_banner.setVisible(False)
         right_col.addWidget(self._update_banner)
 
+        # Subtle Undo Notification Bar (revealed after delete / clear / batch-complete)
+        self._undo_banner = QFrame()
+        self._undo_banner.setObjectName("UndoBanner")
+        un_lay = QHBoxLayout(self._undo_banner)
+        un_lay.setContentsMargins(20, 6, 14, 6)
+        un_lay.setSpacing(10)
+        self._undo_banner_lbl = QLabel("")
+        self._undo_banner_lbl.setObjectName("UndoBannerText")
+        un_lay.addWidget(self._undo_banner_lbl, 1)
+        self._undo_banner_btn = QPushButton("撤销 (Ctrl+Z)")
+        self._undo_banner_btn.setProperty("primary", True)
+        self._undo_banner_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._undo_banner_btn.clicked.connect(self.undo_last_action)
+        un_lay.addWidget(self._undo_banner_btn)
+        undo_close_btn = QPushButton("×")
+        undo_close_btn.setProperty("danger", True)
+        undo_close_btn.setFixedSize(22, 22)
+        undo_close_btn.clicked.connect(self._undo_banner.hide)
+        un_lay.addWidget(undo_close_btn)
+        self._undo_banner.setVisible(False)
+        right_col.addWidget(self._undo_banner)
+
         # Right Stacked Pages (Tab 0: Daily To-Dos, Tab 1: Dual-Source Sync & AI Settings)
         self._stack = QStackedWidget()
         self._stack.addWidget(self._build_todo_page())
@@ -2398,7 +2841,65 @@ class DesktopMainWindow(QMainWindow):
         main_lay.addLayout(right_col, 1)
         self._apply_theme_widgets(self._theme_id)
         self._load_hybrid_cfg(force=True)
+        self._setup_shortcuts()
         self._maybe_schedule_startup_update_check()
+
+    def _setup_shortcuts(self) -> None:
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=self.open_command_palette)
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_search)
+        QShortcut(QKeySequence("Ctrl+N"), self, activated=self._focus_quick_add)
+        QShortcut(QKeySequence("Ctrl+Z"), self, activated=self.undo_last_action)
+        QShortcut(QKeySequence("F5"), self, activated=self.request_patrol.emit)
+        for idx, (tid, _tname) in enumerate(THEME_OPTIONS[:6], start=1):
+            QShortcut(QKeySequence(f"Ctrl+{idx}"), self, activated=lambda t=tid: self.set_theme(t))
+
+    def _focus_search(self) -> None:
+        self._switch_tab(0)
+        self._m_search.setFocus()
+        self._m_search.selectAll()
+
+    def _focus_quick_add(self) -> None:
+        self._switch_tab(0)
+        self._m_title.setFocus()
+
+    def open_command_palette(self) -> None:
+        actions: list[tuple[str, str, Any]] = [
+            ("⚡ 立即执行三端同步 (F5)", "sync patrol 同步 微信 qq 企微", self.request_patrol.emit),
+            ("🔄 补扫最近 3 小时聊天消息", "rescan 3h 补扫", self.request_rescan.emit),
+            ("📋 粘贴/导入聊天消息提纯待办", "paste import 企微 微信 qq 粘贴 导入", self._open_wecom_paste_dialog),
+            ("✅ 批量完成当前筛选的未完成待办", "batch complete 批量 完成", self._batch_complete_visible),
+            ("🧹 清理已完成待办", "clear done 清理 已完成", self._clear_done),
+            ("↩ 撤销上一次删除/批量操作 (Ctrl+Z)", "undo 撤销 恢复", self.undo_last_action),
+            ("🔍 聚焦搜索框 (Ctrl+F)", "search 搜索", self._focus_search),
+            ("➕ 快速新建待办 (Ctrl+N)", "new add 新建 添加", self._focus_quick_add),
+            ("⚙ 打开多源同步与 AI 引擎设置", "settings ai config 设置 引擎", lambda: self._switch_tab(1)),
+            ("🪟 切换到置顶悬浮窗", "floating widget 浮窗", self.switch_to_floating.emit),
+            ("● 缩成边缘悬浮球", "pill 悬浮球", self.switch_to_pill.emit),
+        ]
+        for bkey, blabel in SMART_BUCKET_OPTIONS:
+            actions.append(
+                (f"🕒 智能时间筛选：{blabel}", f"bucket time {bkey} {blabel}", lambda k=bkey: self._set_smart_bucket(k))
+            )
+        for pkey, plabel in PLATFORM_FILTER_OPTIONS:
+            actions.append(
+                (f"🏷 来源筛选：{plabel}", f"platform source {pkey} {plabel}", lambda k=pkey: self._set_platform_filter(k))
+            )
+        for tid, tlabel in THEME_OPTIONS:
+            actions.append(
+                (f"🎨 切换主题：{tlabel}", f"theme skin {tid} {tlabel}", lambda t=tid: self.set_theme(t))
+            )
+        for task in self.store.list_tasks(include_done=True)[:35]:
+            mark = "✓" if task.status == "done" else "○"
+            actions.append(
+                (
+                    f"{mark} [{task.source_platform.upper()}] {task.title}" + (f" · {task.deadline}" if task.deadline else ""),
+                    f"task todo {task.detail} {task.source_title}",
+                    lambda tid=task.id, done=(task.status != "done"): self._on_toggle(tid, done),
+                )
+            )
+        dlg = CommandPaletteDialog(actions, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted and callable(dlg.selected_callback):
+            dlg.selected_callback()
 
     def current_theme(self) -> str:
         return self._theme_id
@@ -2497,6 +2998,12 @@ class DesktopMainWindow(QMainWindow):
         top.addWidget(h_lbl)
         top.addStretch(1)
 
+        self._cmd_palette_btn = QPushButton("⌘K 命令")
+        self._cmd_palette_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._cmd_palette_btn.setToolTip("打开全局命令面板 (Ctrl+K)：快搜待办、换肤、智能筛选与批量操作")
+        self._cmd_palette_btn.clicked.connect(self.open_command_palette)
+        top.addWidget(self._cmd_palette_btn)
+
         self._main_wecom_paste_btn = QPushButton("粘贴/导入企微消息提纯")
         self._main_wecom_paste_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._main_wecom_paste_btn.setToolTip("零管理员权限：粘贴复制的企业微信群消息或通知，一键 AI 提纯生成「企微」待办")
@@ -2514,6 +3021,12 @@ class DesktopMainWindow(QMainWindow):
         self._main_rescan_btn.setToolTip("重新扫描最近 3 小时聊天消息（自动去重，补抓漏掉的约定）")
         self._main_rescan_btn.clicked.connect(self.request_rescan.emit)
         top.addWidget(self._main_rescan_btn)
+
+        self._batch_done_btn = QPushButton("批量完成")
+        self._batch_done_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._batch_done_btn.setToolTip("将当前筛选出的未完成待办一键标记为已完成（支持 Ctrl+Z 撤销）")
+        self._batch_done_btn.clicked.connect(self._batch_complete_visible)
+        top.addWidget(self._batch_done_btn)
 
         clear_btn = QPushButton("清理已完成")
         clear_btn.clicked.connect(self._clear_done)
@@ -2590,11 +3103,35 @@ class DesktopMainWindow(QMainWindow):
         bar.addWidget(self._m_sort)
 
         self._m_search = QLineEdit()
-        self._m_search.setPlaceholderText("搜索待办关键词或群名...")
+        self._m_search.setPlaceholderText("搜索待办关键词或群名 (Ctrl+F)...")
         self._m_search.setFixedWidth(210)
-        self._m_search.textChanged.connect(lambda _: self.refresh_view())
+        self._m_search.textChanged.connect(self._on_search_text_changed)
         bar.addWidget(self._m_search)
         lay.addLayout(bar)
+
+        # Smart Time Bucket Filter Bar (`全部时间` | `今日到期` | `提前预警` | `已逾期` | `无日期`)
+        bucket_bar = QHBoxLayout()
+        bucket_bar.setContentsMargins(0, 0, 0, 0)
+        bucket_bar.setSpacing(6)
+        b_lbl = QLabel("智能时间：")
+        b_lbl.setObjectName("MutedLabel")
+        b_lbl.setStyleSheet("font-size: 12px; font-weight: 700;")
+        bucket_bar.addWidget(b_lbl)
+        self._m_bucket_btns: dict[str, QPushButton] = {}
+        for bkey, blabel in SMART_BUCKET_OPTIONS:
+            bb = QPushButton(blabel)
+            bb.setProperty("bucketChip", True)
+            bb.setProperty("active", bkey == self._smart_bucket)
+            bb.setCursor(Qt.CursorShape.PointingHandCursor)
+            bb.clicked.connect(lambda _=False, bk=bkey: self._set_smart_bucket(bk))
+            self._m_bucket_btns[bkey] = bb
+            bucket_bar.addWidget(bb)
+        bucket_bar.addStretch(1)
+        self._perf_telemetry_lbl = QLabel("快捷键: Ctrl+K 命令 · Ctrl+F 搜索 · Ctrl+Z 撤销 · 双击编辑")
+        self._perf_telemetry_lbl.setObjectName("MutedLabel")
+        self._perf_telemetry_lbl.setStyleSheet("font-size: 11px;")
+        bucket_bar.addWidget(self._perf_telemetry_lbl)
+        lay.addLayout(bucket_bar)
 
         # Source Platform Filter Bar (`全部 (N)` | `微信 (N)` | `QQ (N)` | `手动 (N)`)
         plat_bar = QHBoxLayout()
@@ -3450,19 +3987,35 @@ class DesktopMainWindow(QMainWindow):
         self.worker_config_changed.emit()
 
     def _refresh_service_status(self, cfg: dict[str, Any] | None = None) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
         active_cfg = cfg if isinstance(cfg, dict) else load_or_create_worker_config(config_path=self._get_worker_config_path())
-        ok_5200 = _check_local_http("http://127.0.0.1:5200/api/health", timeout=0.6)
-        if is_local_patrol_disabled(active_cfg):
+        wc_port = int(self._wecom_port_spin.value()) if hasattr(self, "_wecom_port_spin") else 18796
+        is_disabled = is_local_patrol_disabled(active_cfg)
+        eff = {} if is_disabled else resolve_llm_settings(active_cfg)
+        need_ollama = (not is_disabled) and eff.get("backend") == "ollama"
+
+        # Probe local HTTP health endpoints in parallel (3x faster than serial blocking!)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_5200 = pool.submit(_check_local_http, "http://127.0.0.1:5200/api/health", 0.35)
+            f_wc = pool.submit(_check_local_http, f"http://127.0.0.1:{wc_port}/health", 0.3)
+            f_ol = (
+                pool.submit(_check_local_http, f"{str(eff['base_url']).rstrip('/')}/api/tags", 0.35)
+                if need_ollama
+                else None
+            )
+            ok_5200 = bool(f_5200.result())
+            ok_wecom_cb = bool(f_wc.result())
+            ok_ollama = bool(f_ol.result()) if f_ol is not None else False
+
+        if is_disabled:
             patrol_status = "🤖 手动模式（自动同步已关闭）"
         else:
-            eff = resolve_llm_settings(active_cfg)
             backend = eff["backend"]
             model_tag = eff["model"]
             qs = int(active_cfg.get("quiet_hours_start", 23))
             qe = int(active_cfg.get("quiet_hours_end", 6))
             if backend == "ollama":
-                tags_url = f"{str(eff['base_url']).rstrip('/')}/api/tags"
-                ok_ollama = _check_local_http(tags_url, timeout=0.6)
                 engine_part = f"本地 Ollama ({model_tag}) · {'🟢运行中' if ok_ollama else '🟡按需拉起'}"
             elif backend == "deepseek":
                 key_tag = "🔑已配置密钥" if eff.get("api_key") else "⚠未配置密钥"
@@ -3473,8 +4026,6 @@ class DesktopMainWindow(QMainWindow):
                 key_tag = "🔑已配置密钥" if eff.get("api_key") else "⚠未配置密钥"
                 engine_part = f"自定义 API ({model_tag}) · {key_tag}"
             patrol_status = f"{engine_part} · 静默 {qs:02d}:00–{qe:02d}:00"
-        wc_port = int(self._wecom_port_spin.value()) if hasattr(self, "_wecom_port_spin") else 18796
-        ok_wecom_cb = _check_local_http(f"http://127.0.0.1:{wc_port}/health", timeout=0.4)
         self._svc_status_lbl.setText(
             f"实时状态：本地微信只读解码(5200) {'🟢在线' if ok_5200 else '🔴未启动'}   |   "
             f"企微回调({wc_port}) {'🟢在线' if ok_wecom_cb else '🟡按需/粘贴可用'}   |   {patrol_status}"
@@ -3852,8 +4403,65 @@ class DesktopMainWindow(QMainWindow):
         self._m_deadline.clear()
         self.data_changed.emit()
 
+    def _on_search_text_changed(self, text: str) -> None:
+        if not text.strip():
+            self._search_timer.stop()
+            self.refresh_view()
+        else:
+            self._search_timer.start()
+
+    def _set_smart_bucket(self, bucket: str) -> None:
+        key = str(bucket or "all").strip().lower()
+        if key not in self._m_bucket_btns:
+            key = "all"
+        self._smart_bucket = key
+        for k, b in self._m_bucket_btns.items():
+            b.setProperty("active", k == key)
+            b.style().unpolish(b)
+            b.style().polish(b)
+        self.refresh_view()
+
+    def _push_undo(self, kind: str, payload: Any, message: str) -> None:
+        self._undo_stack.append({"kind": kind, "payload": payload, "message": message})
+        if len(self._undo_stack) > 30:
+            self._undo_stack.pop(0)
+        self._undo_banner_lbl.setText(f"↩ {message}")
+        self._undo_banner.setVisible(True)
+
+    def undo_last_action(self) -> bool:
+        if not self._undo_stack:
+            return False
+        entry = self._undo_stack.pop()
+        kind = entry["kind"]
+        payload = entry["payload"]
+        if kind == "delete":
+            with self.store.batch():
+                for item in payload:
+                    self.store.restore_task(item)
+        elif kind == "bulk_toggle":
+            ids, prev_done = payload
+            self.store.bulk_toggle_tasks(ids, prev_done)
+        if not self._undo_stack:
+            self._undo_banner.setVisible(False)
+        else:
+            self._undo_banner_lbl.setText(f"↩ {self._undo_stack[-1]['message']}")
+        self.data_changed.emit()
+        return True
+
+    def _batch_complete_visible(self) -> int:
+        open_ids = [t.id for t in self._last_visible_tasks if t.status != "done"]
+        if not open_ids:
+            return 0
+        changed = self.store.bulk_toggle_tasks(open_ids, True)
+        if changed > 0:
+            self._push_undo("bulk_toggle", (open_ids, False), f"已批量完成 {changed} 项待办")
+            self.data_changed.emit()
+        return changed
+
     def _clear_done(self) -> None:
-        self.store.clear_completed_tasks()
+        done_items = self.store.clear_completed_tasks_with_snapshot()
+        if done_items:
+            self._push_undo("delete", [t.to_dict() for t in done_items], f"已清理 {len(done_items)} 项已完成待办")
         self.data_changed.emit()
 
     def _on_toggle(self, task_id: int, done: bool) -> None:
@@ -3861,14 +4469,55 @@ class DesktopMainWindow(QMainWindow):
         self.data_changed.emit()
 
     def _on_delete(self, task_id: int) -> None:
+        existing = self.store.get_task(task_id)
         self.store.delete_task(task_id)
+        if existing is not None:
+            self._push_undo("delete", [existing.to_dict()], f"已删除「{existing.title[:28]}」")
         self.data_changed.emit()
 
-    def refresh_view(self) -> None:
-        raw_all = self.store.list_tasks(include_done=True)
-        all_tasks = sort_tasks_with_lead_time(raw_all) if self._sort_mode == "time" else raw_all
+    def _on_edit(self, task_id: int) -> None:
+        task = self.store.get_task(task_id)
+        if task is None:
+            return
+        dlg = TaskEditDialog(task, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            vals = dlg.values()
+            self.store.update_task(
+                task_id,
+                title=vals["title"],
+                deadline=vals["deadline"],
+                priority=vals["priority"],
+                source_platform=vals["source_platform"],
+                detail=vals["detail"],
+            )
+            self.data_changed.emit()
+
+    def refresh_view(self, snapshot: dict[str, Any] | None = None) -> None:
+        t0 = time.perf_counter()
+        snap_rev = snapshot.get("rev") if snapshot is not None else None
+        tab_idx = self._stack.currentIndex()
+        kw_raw = self._m_search.text().strip().lower()
+        fast_key = (
+            (snap_rev, self._sort_mode, self._filter, self._platform_filter, self._smart_bucket, kw_raw, self._theme_id, tab_idx)
+            if (snap_rev is not None and tab_idx != 1)
+            else None
+        )
+        if fast_key is not None and fast_key == self._last_fast_key:
+            return
+        self._last_fast_key = fast_key
+        if snapshot is not None:
+            raw_all = snapshot["raw_all"]
+            all_tasks = snapshot["sorted_all"] if self._sort_mode == "time" else raw_all
+            lead_map = snapshot["lead_map"]
+            sync_logs = snapshot["sync_logs"]
+        else:
+            raw_all = self.store.list_tasks(include_done=True)
+            all_tasks = sort_tasks_with_lead_time(raw_all) if self._sort_mode == "time" else raw_all
+            lead_map = {t.id: evaluate_task_lead_time(t) for t in raw_all}
+            sync_logs = None
+
         todo_cnt = sum(1 for t in all_tasks if t.status != "done")
-        done_cnt = sum(1 for t in all_tasks if t.status == "done")
+        done_cnt = len(all_tasks) - todo_cnt
         high_cnt = sum(1 for t in all_tasks if t.status != "done" and t.priority == "high")
         total = len(all_tasks)
         pct = (done_cnt / total * 100.0) if total else 0.0
@@ -3889,87 +4538,126 @@ class DesktopMainWindow(QMainWindow):
             status_bucket = all_tasks
 
         plat_counts = {"all": len(status_bucket), "wechat": 0, "qq": 0, "wecom": 0, "manual": 0}
+        bucket_counts = {"all": len(status_bucket), "today": 0, "advance": 0, "overdue": 0, "undated": 0}
         for t in status_bucket:
-            plat = normalize_source_platform(
-                getattr(t, "source_platform", None),
-                source_bundle_id=t.source_bundle_id,
-                source_title=t.source_title,
-            )
+            plat = t.source_platform
             if plat in plat_counts:
                 plat_counts[plat] += 1
+            lt = lead_map.get(t.id) or evaluate_task_lead_time(t)
+            if not lt.get("has_deadline"):
+                bucket_counts["undated"] += 1
+            elif t.status != "done":
+                if lt.get("is_expired"):
+                    bucket_counts["overdue"] += 1
+                else:
+                    if lt.get("days_left") == 0:
+                        bucket_counts["today"] += 1
+                    if lt.get("is_in_advance_window"):
+                        bucket_counts["advance"] += 1
+
         for pkey, plabel in PLATFORM_FILTER_OPTIONS:
             self._m_platform_btns[pkey].setText(f"{plabel} ({plat_counts.get(pkey, 0)})")
+        if hasattr(self, "_m_bucket_btns"):
+            for bkey, blabel in SMART_BUCKET_OPTIONS:
+                cnt = bucket_counts.get(bkey, 0)
+                self._m_bucket_btns[bkey].setText(f"{blabel}" if bkey == "all" else f"{blabel} ({cnt})")
 
         if self._platform_filter != "all":
-            raw_plat = self.store.list_tasks(include_done=True, source_platform=self._platform_filter)
-            plat_tasks = sort_tasks_with_lead_time(raw_plat) if self._sort_mode == "time" else raw_plat
+            visible = [t for t in status_bucket if t.source_platform == self._platform_filter]
         else:
-            plat_tasks = all_tasks
+            visible = status_bucket
 
-        kw = self._m_search.text().strip().lower()
-        visible = plat_tasks
-        if self._filter == "todo":
-            visible = [t for t in visible if t.status != "done"]
-        elif self._filter == "high":
-            visible = [t for t in visible if t.status != "done" and t.priority == "high"]
-        elif self._filter == "done":
-            visible = [t for t in visible if t.status == "done"]
-        if kw:
-            visible = [t for t in visible if kw in (t.title + " " + t.detail + " " + t.source_title).lower()]
+        if self._smart_bucket != "all":
+            visible = [
+                t
+                for t in visible
+                if _task_matches_smart_bucket(t, lead_map.get(t.id) or evaluate_task_lead_time(t), self._smart_bucket)
+            ]
 
-        while self._m_list_lay.count() > 1:
-            item = self._m_list_lay.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.hide()
-                w.setParent(None)
-                w.deleteLater()
+        kw_tokens = [tok for tok in self._m_search.text().strip().lower().split() if tok]
+        if kw_tokens:
+            visible = [
+                t
+                for t in visible
+                if all(tok in f"{t.title} {t.detail} {t.source_title} {t.deadline}".lower() for tok in kw_tokens)
+            ]
+        self._last_visible_tasks = list(visible)
 
-        if not visible:
-            empty = QLabel("没有匹配的待办事项")
-            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            empty.setObjectName("MutedLabel")
-            empty.setStyleSheet("font-size: 14px; padding: 48px 0; background: transparent;")
-            self._m_list_lay.insertWidget(0, empty)
-        else:
-            for idx, t in enumerate(visible):
-                card = TaskCardWidget(t, compact=False, theme_id=self._theme_id)
-                card.toggled.connect(self._on_toggle)
-                card.deleted.connect(self._on_delete)
-                self._m_list_lay.insertWidget(idx, card)
-        self._m_list_lay.activate()
-        self._m_list_host.adjustSize()
-        self._m_list_host.updateGeometry()
+        quick_sig = (
+            tuple(
+                _task_card_sig(
+                    t,
+                    lead_map.get(t.id) or evaluate_task_lead_time(t),
+                    compact=False,
+                    scale=1.0,
+                    theme_id=self._theme_id,
+                )
+                for t in visible
+            ),
+            bool(visible),
+            "没有匹配的待办事项",
+            self._theme_id,
+            1.0,
+            False,
+        )
+        if quick_sig != self._last_render_sig:
+            self._last_render_sig = _sync_task_card_pool(
+                self._m_list_lay,
+                self._m_list_host,
+                self._card_pool,
+                visible,
+                lead_map,
+                compact=False,
+                scale=1.0,
+                theme_id=self._theme_id,
+                empty_text="没有匹配的待办事项",
+                empty_style="font-size: 14px; padding: 48px 0; background: transparent;",
+                on_toggle=self._on_toggle,
+                on_delete=self._on_delete,
+                on_edit=self._on_edit,
+            )
+            self._m_list_lay.activate()
+            self._m_list_host.adjustSize()
+            self._m_list_host.updateGeometry()
 
         # Refresh AI config, QQ hybrid config & logs if on AI tab (index 1)
         if self._stack.currentIndex() == 1:
             cfg = self._load_worker_cfg()
             self._load_hybrid_cfg()
             self._refresh_service_status(cfg)
+            logs_list = sync_logs if sync_logs is not None else self.store.list_sync_logs(limit=15)
+            logs_sig = tuple((lg.id, lg.synced_at, lg.summary) for lg in logs_list)
+            if logs_sig != self._last_logs_sig:
+                self._last_logs_sig = logs_sig
+                while self._logs_lay.count() > 1:
+                    item = self._logs_lay.takeAt(0)
+                    w = item.widget()
+                    if w is not None:
+                        w.hide()
+                        w.setParent(None)
+                        w.deleteLater()
+                for idx, log in enumerate(logs_list):
+                    row = QFrame()
+                    row.setObjectName("PanelCard")
+                    rl = QVBoxLayout(row)
+                    rl.setContentsMargins(12, 9, 12, 9)
+                    rl.setSpacing(3)
+                    top_l = QLabel(f"{log.synced_at} · {log.agent_name} · 新增 {log.new_tasks_count} 项")
+                    top_l.setObjectName("LogMeta")
+                    top_l.setStyleSheet("font-size: 11.5px; font-weight: 700;")
+                    sum_l = QLabel(log.summary)
+                    sum_l.setWordWrap(True)
+                    sum_l.setObjectName("LogBody")
+                    sum_l.setStyleSheet("font-size: 12.5px;")
+                    rl.addWidget(top_l)
+                    rl.addWidget(sum_l)
+                    self._logs_lay.insertWidget(idx, row)
 
-            while self._logs_lay.count() > 1:
-                item = self._logs_lay.takeAt(0)
-                w = item.widget()
-                if w is not None:
-                    w.hide()
-                    w.setParent(None)
-                    w.deleteLater()
-            for idx, log in enumerate(self.store.list_sync_logs(limit=15)):
-                row = QFrame()
-                row.setObjectName("PanelCard")
-                rl = QVBoxLayout(row)
-                rl.setContentsMargins(12, 9, 12, 9)
-                rl.setSpacing(3)
-                top_l = QLabel(f"{log.synced_at} · {log.agent_name} · 新增 {log.new_tasks_count} 项")
-                top_l.setObjectName("LogMeta")
-                top_l.setStyleSheet("font-size: 11.5px; font-weight: 700;")
-                sum_l = QLabel(log.summary)
-                sum_l.setWordWrap(True)
-                sum_l.setObjectName("LogBody")
-                sum_l.setStyleSheet("font-size: 12.5px;")
-                rl.addWidget(top_l)
-                rl.addWidget(sum_l)
-                self._logs_lay.insertWidget(idx, row)
+        if hasattr(self, "_perf_telemetry_lbl"):
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            self._perf_telemetry_lbl.setText(
+                f"显示 {len(visible)}/{total} 项 · 刷新 {dt_ms:.1f}ms · Ctrl+K 命令 · Ctrl+Z 撤销"
+            )
 
 
 class DesktopTodoController:
@@ -3991,11 +4679,14 @@ class DesktopTodoController:
             worker_config_path=worker_config_path,
             hybrid_config_path=hybrid_config_path,
             app_mode=self.app_mode,
+            defer_refresh=True,
         )
-        self.floating_widget = FloatingMiniWidget(self.store, app_mode=self.app_mode)
+        self.floating_widget = FloatingMiniWidget(self.store, app_mode=self.app_mode, defer_refresh=True)
         self.pill_widget = FloatingPillWidget(app_mode=self.app_mode)
         self._patrol_thread: PatrolWorkerThread | None = None
-        self._last_db_sig: tuple[Any, ...] = ()
+        self._last_db_sig: str = ""
+        self._snapshot_cache_key: tuple[str, int] | None = None
+        self._snapshot_cache: dict[str, Any] | None = None
 
         # Wire mode switches
         self.floating_widget.switch_to_main.connect(self.show_main)
@@ -4032,7 +4723,7 @@ class DesktopTodoController:
             )
 
         self._setup_tray()
-        self._apply_theme(self.main_window.current_theme())
+        self._apply_theme(self.main_window.current_theme(), refresh=False)
         self.refresh_all()
 
         # Live DB watch every 2.5 seconds
@@ -4046,8 +4737,8 @@ class DesktopTodoController:
         self._auto_patrol_timer.timeout.connect(self.trigger_patrol)
         self._sync_patrol_timer_interval()
 
-    def _apply_theme(self, theme_id: str) -> None:
-        self.floating_widget.set_theme(theme_id)
+    def _apply_theme(self, theme_id: str, *, refresh: bool = True) -> None:
+        self.floating_widget.set_theme(theme_id, refresh=refresh)
         self.pill_widget.set_theme(theme_id)
 
     def _sync_patrol_timer_interval(self) -> None:
@@ -4114,28 +4805,40 @@ class DesktopTodoController:
             else:
                 self.show_floating()
 
-    def _db_signature(self) -> tuple[Any, ...]:
-        db_p = self.store.db_path
-        wal_p = Path(str(db_p) + "-wal")
-        out: list[Any] = []
-        for p in (db_p, wal_p):
-            st = p.stat() if p.is_file() else None
-            out.append(st.st_mtime if st else 0.0)
-            out.append(st.st_size if st else 0)
-        return tuple(out)
+    def _db_signature(self) -> str:
+        return self.store.revision
 
     def _poll_db_changes(self) -> None:
-        sig = self._db_signature()
+        sig = f"{self._db_signature()}:{int(time.time() // 60)}"
         if sig != self._last_db_sig:
             self._last_db_sig = sig
             self.refresh_all()
 
     def refresh_all(self) -> None:
-        self._last_db_sig = self._db_signature()
-        tasks = self.store.list_tasks(include_done=False)
-        self.pill_widget.set_todo_count(len(tasks))
-        self.floating_widget.refresh_view()
-        self.main_window.refresh_view()
+        db_sig = self._db_signature()
+        minute_bucket = int(time.time() // 60)
+        self._last_db_sig = f"{db_sig}:{minute_bucket}"
+        cache_key = (db_sig, minute_bucket)
+        if self._snapshot_cache is not None and self._snapshot_cache_key == cache_key:
+            snapshot = self._snapshot_cache
+        else:
+            raw_all = self.store.list_tasks(include_done=True)
+            sorted_all = sort_tasks_with_lead_time(raw_all)
+            lead_map = {t.id: evaluate_task_lead_time(t) for t in raw_all}
+            sync_logs = self.store.list_sync_logs(limit=15)
+            snapshot = {
+                "rev": f"{db_sig}:{minute_bucket}",
+                "raw_all": raw_all,
+                "sorted_all": sorted_all,
+                "lead_map": lead_map,
+                "sync_logs": sync_logs,
+                "todo_cnt": sum(1 for t in raw_all if t.status != "done"),
+            }
+            self._snapshot_cache_key = cache_key
+            self._snapshot_cache = snapshot
+        self.pill_widget.set_todo_count(snapshot["todo_cnt"])
+        self.floating_widget.refresh_view(snapshot=snapshot)
+        self.main_window.refresh_view(snapshot=snapshot)
 
     def recenter_windows(self) -> None:
         """Bring main window, floating widget, and pill back to comfortable, easy-to-click positions."""

@@ -1,4 +1,4 @@
-"""CLI & GUI entry point for WeChat + QQ + WeCom 3-in-1 Agent Bridge (v3.1.0)."""
+"""CLI & GUI entry point for WeChat + QQ + WeCom 3-in-1 Agent Bridge (v3.2.0)."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def _supports_app_arg(fn: object) -> bool:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="wechat-agent-bridge",
-        description="微信 + QQ + 企业微信（WeCom）三端融合 AI 待办与本地只读桥接工具（v3.1.0，支持 GitHub 一键安全更新）",
+        description="微信 + QQ + 企业微信（WeCom）三端融合 AI 待办与本地只读桥接工具（v3.2.0，支持 GitHub 一键安全更新）",
     )
     parser.add_argument(
         "--app",

@@ -149,12 +149,54 @@ def get_or_create_ipc_token() -> str:
     ensure_data_dirs()
     token_file = DATA_DIR / "ipc_token.txt"
     if token_file.exists():
-        tok = token_file.read_text(encoding="utf-8").strip()
-        if len(tok) >= 16:
+        try:
+            tok = token_file.read_text(encoding="utf-8").strip()
+            if len(tok) >= 16:
+                return tok
+        except OSError:
+            pass
+
+    lock_file = DATA_DIR / "ipc_token.lock"
+    with open(lock_file, "a+b") as lfh:
+        locked = False
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                lfh.seek(0)
+                msvcrt.locking(lfh.fileno(), msvcrt.LK_LOCK, 1)
+                locked = True
+            else:  # pragma: no cover
+                import fcntl
+
+                fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
+                locked = True
+        except OSError:
+            locked = False
+        try:
+            if token_file.exists():
+                existing = token_file.read_text(encoding="utf-8").strip()
+                if len(existing) >= 16:
+                    return existing
+            tok = secrets.token_hex(24)
+            tmp = token_file.with_name(f"{token_file.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+            tmp.write_text(tok, encoding="utf-8")
+            os.replace(tmp, token_file)
             return tok
-    tok = secrets.token_hex(24)
-    token_file.write_text(tok, encoding="utf-8")
-    return tok
+        finally:
+            if locked:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+
+                        lfh.seek(0)
+                        msvcrt.locking(lfh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:  # pragma: no cover
+                        import fcntl
+
+                        fcntl.flock(lfh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
 
 
 class BridgeConfig:
@@ -212,10 +254,13 @@ class BridgeConfig:
 
     def save(self) -> None:
         ensure_data_dirs()
-        self.path.write_text(
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+        tmp.write_text(
             json.dumps(self.data, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+        os.replace(tmp, self.path)
 
     @property
     def ipc_port(self) -> int:

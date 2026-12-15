@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from typing import Any, Iterable
 
 from .storage import TaskItem
@@ -101,6 +102,34 @@ _NON_DEADLINE_AFTER_RE = re.compile(
 )
 _NON_DEADLINE_BEFORE_RE = re.compile(r"(?:已于|于|参考上届|往届|上届|去年)[（(]?\s*$")
 _NON_DATE_UNIT_AFTER_RE = re.compile(r"^\s*(?:月|年|万|元|块|人|小时|h\b|次|天|%|折|页|题|篇|组|周|届)", re.IGNORECASE)
+_CREATED_DATE_RE = re.compile(r"(20\d{2})-(\d{1,2})-(\d{1,2})")
+_AFTER_SKIP_TIME_RE = re.compile(r"^\s*\d{1,2}[:：]\d{2}")
+_PAST_REF_BEFORE_RE = re.compile(r"(?:参考上届|往届|上届|去年)")
+_PAST_ACTION_AFTER_RE = re.compile(r"(上传|发布|推送|提交|婉拒|回复|转出|转账)")
+_TIME_RANGE_RE = re.compile(
+    r"(上午|早上|中午|下午|晚上|今晚|明晚|晚间)?\s*(\d{1,2})\s*[:：]\s*(\d{2})\s*[-~～至到]\s*(\d{1,2})\s*[:：]\s*(\d{2})"
+)
+_TIME_SINGLE_RE = re.compile(r"(上午|早上|中午|下午|晚上|今晚|明晚|晚间)?\s*(\d{1,2})\s*[:：]\s*(\d{2})")
+_TIME_SKIP_AFTER_RE = re.compile(r"^\s*(?:刚)?(?:上传|发|说|提醒|推送|发布|预告|回复|激活)")
+_TIME_CN_RE = re.compile(
+    r"(上午|早上|中午|下午|晚上|今晚|明晚|晚间)?\s*([一二三四五六七八九十两\d]{1,3})\s*点(半|([一二三四五六七八九十\d]{1,2})分?)?"
+)
+_ISO_DATE_RE = re.compile(
+    r"(?<!\d)(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?"
+    r"(?:\s*[~～\-至到]\s*(?:(20\d{2})\s*[-/.年]\s*)?(?:(\d{1,2})\s*[-/.月]\s*)?(\d{1,2})\s*日?)?"
+)
+_CN_DATE_RE = re.compile(
+    r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?"
+    r"(?:\s*[~～\-至到]\s*(?:(\d{1,2})\s*月\s*)?(\d{1,2})\s*[日号]?)?"
+)
+_MD_DATE_RE = re.compile(
+    r"(?<!\d)(?<!-)(?<!/)(\d{1,2})[-/](\d{1,2})"
+    r"(?:\s*[~～]\s*(?:(\d{1,2})[-/])?(\d{1,2}))?(?!\d)"
+)
+_REL_TODAY_RE = re.compile(r"(今天|今晚|今日|今早|今下午|当天)")
+_REL_TOMORROW_RE = re.compile(r"(明天|明晚|明日|明早)")
+_REL_WD_RE = re.compile(r"(本|这|下)?(?:周|星期)([一二三四五六日天])")
+_PRIO_RANK_MAP = {"high": 0, "normal": 1, "low": 2}
 
 
 @dataclass
@@ -141,8 +170,11 @@ def _parse_cn_number(token: str) -> int | None:
     return None
 
 
+@lru_cache(maxsize=2048)
 def _parse_created_date(created_at: str) -> date | None:
-    m = re.search(r"(20\d{2})-(\d{1,2})-(\d{1,2})", created_at or "")
+    if not created_at:
+        return None
+    m = _CREATED_DATE_RE.search(created_at)
     if not m:
         return None
     try:
@@ -174,29 +206,27 @@ def _infer_year(month: int, day: int, ref_date: date) -> date | None:
 def _is_non_deadline_context(text: str, start: int, end: int) -> bool:
     after = text[end : end + 16]
     # Also handle "11-29 11:45 某人 ...预告" or "11-23 22:18 上传"
-    after_skip_time = re.sub(r"^\s*\d{1,2}[:：]\d{2}", "", after)
+    after_skip_time = _AFTER_SKIP_TIME_RE.sub("", after)
     if _NON_DEADLINE_AFTER_RE.match(after) or _NON_DEADLINE_AFTER_RE.match(after_skip_time):
         return True
     before = text[max(0, start - 10) : start]
     if _NON_DEADLINE_BEFORE_RE.search(before):
-        if re.search(r"(?:参考上届|往届|上届|去年)", before):
+        if _PAST_REF_BEFORE_RE.search(before):
             return True
         # e.g. "已于 11-23 22:18 上传"
-        if re.search(r"(上传|发布|推送|提交|婉拒|回复|转出|转账)", text[end : end + 28]):
+        if _PAST_ACTION_AFTER_RE.search(text[end : end + 28]):
             return True
     return False
 
 
+@lru_cache(maxsize=4096)
 def _extract_time_pair(text: str) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
     """Return (start_hm, end_hm) from text, or (None, None) if no clock time present."""
     if not text:
         return None, None
 
     # 1. Explicit time range: 14:00-16:00 / 09:00~11:20
-    m = re.search(
-        r"(上午|早上|中午|下午|晚上|今晚|明晚|晚间)?\s*(\d{1,2})\s*[:：]\s*(\d{2})\s*[-~～至到]\s*(\d{1,2})\s*[:：]\s*(\d{2})",
-        text,
-    )
+    m = _TIME_RANGE_RE.search(text)
     if m:
         period = m.group(1) or ""
         sh, sm = int(m.group(2)), int(m.group(3))
@@ -213,10 +243,10 @@ def _extract_time_pair(text: str) -> tuple[tuple[int, int] | None, tuple[int, in
             return (sh, sm), (eh, em)
 
     # 2. Single explicit HH:MM
-    for m in re.finditer(r"(上午|早上|中午|下午|晚上|今晚|明晚|晚间)?\s*(\d{1,2})\s*[:：]\s*(\d{2})", text):
+    for m in _TIME_SINGLE_RE.finditer(text):
         # Skip timestamp attached to "上传/发/说/提醒/推送/发布"
         after = text[m.end() : m.end() + 10]
-        if re.match(r"^\s*(?:刚)?(?:上传|发|说|提醒|推送|发布|预告|回复|激活)", after):
+        if _TIME_SKIP_AFTER_RE.match(after):
             continue
         period = m.group(1) or ""
         h, mi = int(m.group(2)), int(m.group(3))
@@ -230,10 +260,7 @@ def _extract_time_pair(text: str) -> tuple[tuple[int, int] | None, tuple[int, in
             return (h, mi), (h, mi)
 
     # 3. Chinese clock hour: 晚上七点 / 下午3点半 / 19点
-    m = re.search(
-        r"(上午|早上|中午|下午|晚上|今晚|明晚|晚间)?\s*([一二三四五六七八九十两\d]{1,3})\s*点(半|([一二三四五六七八九十\d]{1,2})分?)?",
-        text,
-    )
+    m = _TIME_CN_RE.search(text)
     if m:
         period = m.group(1) or ""
         h = _parse_cn_number(m.group(2))
@@ -256,21 +283,12 @@ def _extract_date_from_text(
     rel_ref_date: date,
     range_mode: str = "start",
 ) -> tuple[date | None, str]:
-    """Extract a calendar date from `text`, returning (date, nearby_time_snippet).
-
-    `range_mode`:
-      - "start": for ranges like `12-02~03` or `12月2日-3日`, take the first day (for tasks).
-      - "end": for multi-day ranges like `2026-12-01 ~ 12-05`, take the end day (for opportunity expiry).
-    """
+    """Extract a calendar date from `text`, returning (date, nearby_time_snippet)."""
     if not text:
         return None, ""
 
     # 1. Explicit YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD / YYYY年M月D日 (with optional range)
-    iso_pat = re.compile(
-        r"(?<!\d)(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?"
-        r"(?:\s*[~～\-至到]\s*(?:(20\d{2})\s*[-/.年]\s*)?(?:(\d{1,2})\s*[-/.月]\s*)?(\d{1,2})\s*日?)?"
-    )
-    for m in iso_pat.finditer(text):
+    for m in _ISO_DATE_RE.finditer(text):
         if _is_non_deadline_context(text, m.start(), m.end()):
             continue
         try:
@@ -292,11 +310,7 @@ def _extract_date_from_text(
         return chosen, snippet
 
     # 2. Chinese M月D日 (with optional range like 12月2日-3日 / 12月2日~12月3日)
-    cn_pat = re.compile(
-        r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?"
-        r"(?:\s*[~～\-至到]\s*(?:(\d{1,2})\s*月\s*)?(\d{1,2})\s*[日号]?)?"
-    )
-    for m in cn_pat.finditer(text):
+    for m in _CN_DATE_RE.finditer(text):
         if _is_non_deadline_context(text, m.start(), m.end()):
             continue
         mo, da = int(m.group(1)), int(m.group(2))
@@ -316,16 +330,11 @@ def _extract_date_from_text(
         return chosen, snippet
 
     # 3. Short MM-DD or MM/DD (with optional range like 12-02~03 / 12-02~12-03)
-    md_pat = re.compile(
-        r"(?<!\d)(?<!-)(?<!/)(\d{1,2})[-/](\d{1,2})"
-        r"(?:\s*[~～]\s*(?:(\d{1,2})[-/])?(\d{1,2}))?(?!\d)"
-    )
-    for m in md_pat.finditer(text):
+    for m in _MD_DATE_RE.finditer(text):
         if _NON_DATE_UNIT_AFTER_RE.match(text[m.end() : m.end() + 8]):
             continue
         if _is_non_deadline_context(text, m.start(), m.end()):
             continue
-        # Reject if immediately followed by another -digits (phone/serial like 010-1234-5678)
         if text[m.end() : m.end() + 1] in ("-", "/"):
             continue
         mo, da = int(m.group(1)), int(m.group(2))
@@ -345,16 +354,16 @@ def _extract_date_from_text(
         return chosen, snippet
 
     # 4. Relative Chinese date phrases
-    if re.search(r"(今天|今晚|今日|今早|今下午|当天)", text):
+    if _REL_TODAY_RE.search(text):
         return rel_ref_date, text
-    if re.search(r"(明天|明晚|明日|明早)", text):
+    if _REL_TOMORROW_RE.search(text):
         return rel_ref_date + timedelta(days=1), text
     if "大后天" in text:
         return rel_ref_date + timedelta(days=3), text
     if "后天" in text:
         return rel_ref_date + timedelta(days=2), text
 
-    m_wd = re.search(r"(本|这|下)?(?:周|星期)([一二三四五六日天])", text)
+    m_wd = _REL_WD_RE.search(text)
     if m_wd:
         prefix = m_wd.group(1) or ""
         target_wd = WEEKDAY_MAP[m_wd.group(2)]
@@ -369,37 +378,27 @@ def _extract_date_from_text(
     return None, ""
 
 
-def parse_deadline_datetime(
-    due_text: str = "",
-    title: str = "",
-    detail: str = "",
-    *,
-    now: datetime | None = None,
-    created_at: str = "",
-    range_mode: str = "start",
+@lru_cache(maxsize=8192)
+def _parse_deadline_cached(
+    due_text: str,
+    title: str,
+    detail: str,
+    today_ord: int,
+    rel_ord: int,
+    range_mode: str,
 ) -> tuple[date | None, datetime | None, datetime | None, str]:
-    """Parse (deadline_date, deadline_dt, expiry_dt, time_str) from task/opportunity text.
-
-    - For date-only deadlines (no explicit HH:MM): `time_str == ""`,
-      `deadline_dt = expiry_dt = YYYY-MM-DD 23:59:59`.
-    - For explicit HH:MM deadlines: `time_str == "HH:MM"`, `deadline_dt` is start time,
-      and `expiry_dt` is end time (same as `deadline_dt` unless an HH:MM-HH:MM range was given).
-    """
-    cur_now = now or datetime.now()
-    today = cur_now.date()
-    created_date = _parse_created_date(created_at) or today
-    # Use created_date for relative words ("今晚"/"本周六") so old tasks don't shift every day
-    rel_ref = created_date
+    today = date.fromordinal(today_ord)
+    rel_ref = date.fromordinal(rel_ord)
 
     due_d: date | None = None
     snippet = ""
     source_used = ""
 
     for src_name, txt in (("due", due_text), ("title", title), ("detail", detail)):
-        if not txt or not str(txt).strip():
+        if not txt:
             continue
         d, snip = _extract_date_from_text(
-            str(txt).strip(),
+            txt,
             ref_date=today,
             rel_ref_date=rel_ref,
             range_mode=range_mode,
@@ -413,7 +412,6 @@ def parse_deadline_datetime(
     if due_d is None:
         return None, None, None, ""
 
-    # Extract clock time from the matched snippet first, then full due_text, then title
     start_hm, end_hm = _extract_time_pair(snippet)
     if start_hm is None and due_text:
         start_hm, end_hm = _extract_time_pair(due_text)
@@ -433,6 +431,41 @@ def parse_deadline_datetime(
     return due_d, eod, eod, ""
 
 
+def parse_deadline_datetime(
+    due_text: str = "",
+    title: str = "",
+    detail: str = "",
+    *,
+    now: datetime | None = None,
+    created_at: str = "",
+    range_mode: str = "start",
+) -> tuple[date | None, datetime | None, datetime | None, str]:
+    """Parse (deadline_date, deadline_dt, expiry_dt, time_str) from task/opportunity text."""
+    cur_now = now or datetime.now()
+    today = cur_now.date()
+    created_date = _parse_created_date(created_at or "") or today
+    return _parse_deadline_cached(
+        str(due_text or "").strip(),
+        str(title or "").strip(),
+        str(detail or "").strip(),
+        today.toordinal(),
+        created_date.toordinal(),
+        range_mode,
+    )
+
+
+@lru_cache(maxsize=4096)
+def _classify_lead_days_cached(title_l: str, due_l: str, has_deadline: bool) -> tuple[int, str]:
+    if not has_deadline:
+        return 0, "none"
+    primary_blob = f"{title_l} {due_l}"
+    if any(kw in primary_blob for kw in LEAD_7_KEYWORDS):
+        return 7, "competition"
+    if any(kw in primary_blob for kw in LEAD_3_KEYWORDS):
+        return 3, "registration"
+    return 1, "standard"
+
+
 def classify_lead_days(
     *,
     title: str = "",
@@ -445,22 +478,11 @@ def classify_lead_days(
     """Return (lead_days, lead_category) according to task nature."""
     if not has_deadline:
         return 0, "none"
-
-    sk = str(source_key or "").strip().lower()
-    st = str(source_title or "").strip().lower()
-    title_l = str(title or "").strip().lower()
-    primary_blob = f"{title_l} {str(due_text or '').strip().lower()}"
-
-    # 1. Competition / submission / camp / application / report / PPT / thesis -> 7 days
-    if any(kw in primary_blob for kw in LEAD_7_KEYWORDS):
-        return 7, "competition"
-
-    # 2. Registration / interview / exam / ticketing / renewal / print / form / payment -> 3 days
-    if any(kw in primary_blob for kw in LEAD_3_KEYWORDS):
-        return 3, "registration"
-
-    # 3. Any other dated task -> at least 1 day
-    return 1, "standard"
+    return _classify_lead_days_cached(
+        str(title or "").strip().lower(),
+        str(due_text or "").strip().lower(),
+        True,
+    )
 
 
 def _extract_task_fields(task: TaskItem | dict[str, Any]) -> dict[str, Any]:
@@ -491,57 +513,55 @@ def _extract_task_fields(task: TaskItem | dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def evaluate_task_lead_time(
-    task: TaskItem | dict[str, Any],
-    *,
-    now: datetime | None = None,
-) -> dict[str, Any]:
-    """Compute structured lead-time advance-alert metadata for a task."""
-    cur_now = now or datetime.now()
-    today = cur_now.date()
-    f = _extract_task_fields(task)
+_NO_DEADLINE_DICT: dict[str, Any] = {
+    "has_deadline": False,
+    "deadline_iso": "",
+    "deadline_date": "",
+    "deadline_time": "",
+    "deadline_display": "",
+    "lead_days": 0,
+    "lead_category": "none",
+    "early_start_date": "",
+    "days_left": None,
+    "hours_left": None,
+    "is_expired": False,
+    "is_in_advance_window": False,
+    "advance_badge": "",
+    "effective_action_date": "",
+}
 
-    due_d, dl_dt, exp_dt, time_str = parse_deadline_datetime(
-        due_text=f["due_text"],
-        title=f["title"],
-        detail=f["detail"],
-        now=cur_now,
-        created_at=f["created_at"],
-        range_mode="start",
+
+@lru_cache(maxsize=8192)
+def _evaluate_lead_cached(
+    due_text: str,
+    title: str,
+    detail: str,
+    status: str,
+    created_at: str,
+    now_key: tuple[int, int, int, int, int],
+) -> dict[str, Any]:
+    cur_now = datetime(now_key[0], now_key[1], now_key[2], now_key[3], now_key[4], 0)
+    today = cur_now.date()
+    created_date = _parse_created_date(created_at) or today
+
+    due_d, dl_dt, exp_dt, time_str = _parse_deadline_cached(
+        due_text,
+        title,
+        detail,
+        today.toordinal(),
+        created_date.toordinal(),
+        "start",
     )
 
     if due_d is None or dl_dt is None or exp_dt is None:
-        return LeadTimeInfo(
-            has_deadline=False,
-            deadline_iso="",
-            deadline_date="",
-            deadline_time="",
-            deadline_display="",
-            lead_days=0,
-            lead_category="none",
-            early_start_date="",
-            days_left=None,
-            hours_left=None,
-            is_expired=False,
-            is_in_advance_window=False,
-            advance_badge="",
-            effective_action_date="",
-        ).to_dict()
+        return _NO_DEADLINE_DICT
 
-    lead_days, lead_cat = classify_lead_days(
-        title=f["title"],
-        detail=f["detail"],
-        due_text=f["due_text"],
-        source_key=f["source_key"],
-        source_title=f["source_title"],
-        has_deadline=True,
-    )
-
+    lead_days, lead_cat = _classify_lead_days_cached(title.lower(), due_text.lower(), True)
     early_start = due_d - timedelta(days=lead_days)
     days_left = (due_d - today).days
     hours_left = round((exp_dt - cur_now).total_seconds() / 3600.0, 1)
     is_expired = cur_now > exp_dt
-    is_done = f["status"] == "done"
+    is_done = status == "done"
     is_in_advance_window = (not is_done) and (not is_expired) and (today >= early_start)
 
     deadline_date = due_d.isoformat()
@@ -567,22 +587,114 @@ def evaluate_task_lead_time(
 
     effective_action_date = today.isoformat() if is_in_advance_window else deadline_date
 
-    return LeadTimeInfo(
-        has_deadline=True,
-        deadline_iso=deadline_iso,
-        deadline_date=deadline_date,
-        deadline_time=time_str,
-        deadline_display=deadline_display,
-        lead_days=lead_days,
-        lead_category=lead_cat,
-        early_start_date=early_start.isoformat(),
-        days_left=days_left,
-        hours_left=hours_left,
-        is_expired=is_expired,
-        is_in_advance_window=is_in_advance_window,
-        advance_badge=advance_badge,
-        effective_action_date=effective_action_date,
-    ).to_dict()
+    return {
+        "has_deadline": True,
+        "deadline_iso": deadline_iso,
+        "deadline_date": deadline_date,
+        "deadline_time": time_str,
+        "deadline_display": deadline_display,
+        "lead_days": lead_days,
+        "lead_category": lead_cat,
+        "early_start_date": early_start.isoformat(),
+        "days_left": days_left,
+        "hours_left": hours_left,
+        "is_expired": is_expired,
+        "is_in_advance_window": is_in_advance_window,
+        "advance_badge": advance_badge,
+        "effective_action_date": effective_action_date,
+    }
+
+
+def evaluate_task_lead_time(
+    task: TaskItem | dict[str, Any],
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Compute structured lead-time advance-alert metadata for a task (cached per minute)."""
+    cur_now = now or datetime.now()
+    if isinstance(task, TaskItem):
+        due_text = (task.deadline or "").strip()
+        title = (task.title or "").strip()
+        detail = (task.detail or "").strip()
+        status = (task.status or "todo").strip()
+        created_at = (task.created_at or "").strip()
+    else:
+        f = _extract_task_fields(task)
+        due_text = f["due_text"]
+        title = f["title"]
+        detail = f["detail"]
+        status = f["status"]
+        created_at = f["created_at"]
+
+    # If cur_now has exact non-zero seconds near exact boundary, evaluate accurately;
+    # otherwise reuse per-minute memoized dict (fast shallow copy for isolation).
+    if cur_now.second == 0:
+        res = _evaluate_lead_cached(
+            due_text,
+            title,
+            detail,
+            status,
+            created_at,
+            (cur_now.year, cur_now.month, cur_now.day, cur_now.hour, cur_now.minute),
+        )
+        return dict(res)
+
+    today = cur_now.date()
+    created_date = _parse_created_date(created_at) or today
+    due_d, dl_dt, exp_dt, time_str = _parse_deadline_cached(
+        due_text, title, detail, today.toordinal(), created_date.toordinal(), "start"
+    )
+    if due_d is None or dl_dt is None or exp_dt is None:
+        return dict(_NO_DEADLINE_DICT)
+    # Only recompute hours_left/is_expired if within the same day of expiry, else per-minute cache is exact!
+    if due_d != today:
+        res = _evaluate_lead_cached(
+            due_text,
+            title,
+            detail,
+            status,
+            created_at,
+            (cur_now.year, cur_now.month, cur_now.day, cur_now.hour, cur_now.minute),
+        )
+        return dict(res)
+
+    lead_days, lead_cat = _classify_lead_days_cached(title.lower(), due_text.lower(), True)
+    early_start = due_d - timedelta(days=lead_days)
+    days_left = 0
+    hours_left = round((exp_dt - cur_now).total_seconds() / 3600.0, 1)
+    is_expired = cur_now > exp_dt
+    is_done = status == "done"
+    is_in_advance_window = (not is_done) and (not is_expired) and (today >= early_start)
+    deadline_date = due_d.isoformat()
+    deadline_iso = dl_dt.isoformat(timespec="seconds") if time_str else deadline_date
+    deadline_display = f"{deadline_date} {time_str}" if time_str else deadline_date
+    if is_done:
+        advance_badge = ""
+    elif is_expired:
+        advance_badge = "⛔ 已截止"
+    elif hours_left >= 1.0:
+        advance_badge = f"🚨 今天截止 · 剩 {int(round(hours_left))} 小时"
+    elif hours_left > 0:
+        mins = max(1, int(round(hours_left * 60)))
+        advance_badge = f"🚨 今天截止 · 剩 {mins} 分钟"
+    else:
+        advance_badge = "🚨 今天截止"
+    return {
+        "has_deadline": True,
+        "deadline_iso": deadline_iso,
+        "deadline_date": deadline_date,
+        "deadline_time": time_str,
+        "deadline_display": deadline_display,
+        "lead_days": lead_days,
+        "lead_category": lead_cat,
+        "early_start_date": early_start.isoformat(),
+        "days_left": days_left,
+        "hours_left": hours_left,
+        "is_expired": is_expired,
+        "is_in_advance_window": is_in_advance_window,
+        "advance_badge": advance_badge,
+        "effective_action_date": today.isoformat() if is_in_advance_window else deadline_date,
+    }
 
 
 def task_lead_sort_key(
@@ -591,36 +703,49 @@ def task_lead_sort_key(
     now: datetime | None = None,
     lead_time: dict[str, Any] | None = None,
 ) -> tuple[Any, ...]:
-    """Sort key promoting advance-window tasks right to the top of active to-dos.
+    """Sort key promoting advance-window tasks right to the top of active to-dos."""
+    if isinstance(task, TaskItem):
+        status = task.status
+        priority = task.priority
+        tid = task.id
+        due_text = task.deadline
+    else:
+        f = _extract_task_fields(task)
+        status = f["status"]
+        priority = f["priority"]
+        tid = f["id"]
+        due_text = f["due_text"]
 
-    Ordering for open (`status != 'done'`) tasks:
-      0. Due today (not expired) -- earliest clock time first
-      1. In advance window (early_start_date <= today < deadline_date) -- soonest deadline first
-      2. Future dated tasks outside advance window -- earliest deadline first
-      3. Undated tasks -- urgent/high priority first
-      4. Expired open tasks -- most recently expired first (marked ⛔ 已截止)
-    Completed (`status == 'done'`) tasks always follow at bucket 5.
-    """
-    cur_now = now or datetime.now()
-    f = _extract_task_fields(task)
-    lt = lead_time if lead_time is not None else evaluate_task_lead_time(task, now=cur_now)
+    prio_rank = _PRIO_RANK_MAP.get(priority, 1)
 
-    prio_rank = {"high": 0, "normal": 1, "low": 2}.get(f["priority"], 1)
-    tid = f["id"]
-
-    if f["status"] == "done":
+    # Fast-path completed tasks: never parse deadlines just to place them at bucket 5
+    if status == "done":
         return (5, "9999-99-99", 9999, prio_rank, -tid)
+
+    cur_now = now or datetime.now()
+    if lead_time is not None:
+        lt = lead_time
+    elif isinstance(task, TaskItem) and cur_now.second == 0:
+        lt = _evaluate_lead_cached(
+            (task.deadline or "").strip(),
+            (task.title or "").strip(),
+            (task.detail or "").strip(),
+            status,
+            (task.created_at or "").strip(),
+            (cur_now.year, cur_now.month, cur_now.day, cur_now.hour, cur_now.minute),
+        )
+    else:
+        lt = evaluate_task_lead_time(task, now=cur_now)
 
     if lt["has_deadline"]:
         dl_date = lt["deadline_date"] or "9999-99-99"
-        if lt["deadline_time"]:
-            hh, mm = map(int, lt["deadline_time"].split(":"))
-            time_min = hh * 60 + mm
+        dtime = lt["deadline_time"]
+        if dtime:
+            time_min = int(dtime[:2]) * 60 + int(dtime[3:5])
         else:
             time_min = 1440
 
         if lt["is_expired"]:
-            # Keep expired open tasks grouped after active items so they never bury active deadlines
             days_past = abs(int(lt["days_left"] or 0))
             return (4, f"{days_past:06d}", time_min, prio_rank, -tid)
 
@@ -632,7 +757,40 @@ def task_lead_sort_key(
 
         return (2, dl_date, time_min, prio_rank, -tid)
 
-    urgent_undated = 0 if ("尽快" in f["due_text"] or f["priority"] == "high") else 1
+    urgent_undated = 0 if ("尽快" in (due_text or "") or priority == "high") else 1
+    return (3, f"{urgent_undated}", 9999, prio_rank, -tid)
+
+
+@lru_cache(maxsize=8192)
+def _sort_key_cached(
+    tid: int,
+    status: str,
+    priority: str,
+    due_text: str,
+    title: str,
+    detail: str,
+    created_at: str,
+    now_key: tuple[int, int, int, int, int],
+) -> tuple[Any, ...]:
+    prio_rank = _PRIO_RANK_MAP.get(priority, 1)
+    if status == "done":
+        return (5, "9999-99-99", 9999, prio_rank, -tid)
+
+    lt = _evaluate_lead_cached(due_text, title, detail, status, created_at, now_key)
+    if lt["has_deadline"]:
+        dl_date = lt["deadline_date"] or "9999-99-99"
+        dtime = lt["deadline_time"]
+        time_min = (int(dtime[:2]) * 60 + int(dtime[3:5])) if dtime else 1440
+        if lt["is_expired"]:
+            days_past = abs(int(lt["days_left"] or 0))
+            return (4, f"{days_past:06d}", time_min, prio_rank, -tid)
+        if lt["is_in_advance_window"]:
+            if int(lt["days_left"] or 0) == 0:
+                return (0, dl_date, time_min, prio_rank, -tid)
+            return (1, dl_date, time_min, -int(lt["lead_days"] or 0), prio_rank, -tid)
+        return (2, dl_date, time_min, prio_rank, -tid)
+
+    urgent_undated = 0 if ("尽快" in due_text or priority == "high") else 1
     return (3, f"{urgent_undated}", 9999, prio_rank, -tid)
 
 
@@ -642,6 +800,25 @@ def sort_tasks_with_lead_time(
     now: datetime | None = None,
 ) -> list[TaskItem]:
     cur_now = now or datetime.now()
+    if cur_now.second == 0:
+        nk = (cur_now.year, cur_now.month, cur_now.day, cur_now.hour, cur_now.minute)
+        return sorted(
+            tasks,
+            key=lambda t: (
+                _sort_key_cached(
+                    t.id,
+                    t.status,
+                    t.priority,
+                    t.deadline.strip() if t.deadline else "",
+                    t.title.strip() if t.title else "",
+                    t.detail.strip() if t.detail else "",
+                    t.created_at.strip() if t.created_at else "",
+                    nk,
+                )
+                if isinstance(t, TaskItem)
+                else task_lead_sort_key(t, now=cur_now)
+            ),
+        )
     return sorted(tasks, key=lambda t: task_lead_sort_key(t, now=cur_now))
 
 

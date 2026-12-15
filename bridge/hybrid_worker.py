@@ -16,6 +16,7 @@ import os
 import re
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -513,8 +514,9 @@ def _run_qq_hybrid_source(
     source_mode = str(source_meta.get("source_mode") or getattr(mgr, "mode", "qq"))
     filtered_noise_count = 0
     grouped: dict[tuple[str, str, str], list[Any]] = defaultdict(list)
-    next_group_wms = dict(group_wms)
-    max_msg_ts = int(watermarks.get("last_message_ts") or 0)
+    candidate_group_wms: dict[str, int] = {}
+    prev_global_ts = int(watermarks.get("last_message_ts") or 0)
+    max_msg_ts = prev_global_ts
 
     for msg in messages:
         m_ts = int(getattr(msg, "timestamp", 0) or 0)
@@ -528,21 +530,23 @@ def _run_qq_hybrid_source(
         if lookback_hours <= 0 and prev_group_ts > 0 and m_ts > 0 and m_ts <= prev_group_ts:
             continue
 
-        if m_ts > int(next_group_wms.get(chat_id) or 0):
-            next_group_wms[chat_id] = m_ts
+        if m_ts > int(candidate_group_wms.get(chat_id) or 0):
+            candidate_group_wms[chat_id] = m_ts
 
         if is_noise_message(getattr(msg, "text", "")):
             filtered_noise_count += 1
             continue
         grouped[(chat_type, chat_id, chat_name)].append(msg)
 
-    # Prioritize most recently active chats up to `qq_max_groups`
+    # Prioritize most recently active chats up to `qq_max_groups`; keep truncated chats out of committed watermarks
     max_groups = int(hcfg["qq_max_groups"])
-    sorted_groups = sorted(
+    ranked_groups = sorted(
         grouped.items(),
         key=lambda item: max((int(getattr(m, "timestamp", 0) or 0) for m in item[1]), default=0),
         reverse=True,
-    )[:max_groups]
+    )
+    sorted_groups = ranked_groups[:max_groups]
+    truncated_chat_ids = {cid for (_, cid, _), _ in ranked_groups[max_groups:]}
 
     existing_all = store.list_tasks(include_done=True)
     open_titles = [t.title for t in existing_all if t.status != "done"]
@@ -555,6 +559,9 @@ def _run_qq_hybrid_source(
     groups_evaluated = 0
     added_tasks: list[dict[str, Any]] = []
     llm_errors: list[str] = []
+    failed_chat_ids: set[str] = {str(x).strip() for x in (source_meta.get("failed_groups") or []) if str(x).strip()}
+    partial_chat_wms: dict[str, int] = {}
+    has_partial_batch = False
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     # Auto-launch local Ollama if needed and no custom llm_fn injected
@@ -579,24 +586,38 @@ def _run_qq_hybrid_source(
             runtime_dir=str(worker_cfg.get("runtime_dir") or ""),
         )
 
-    for chat_type, chat_id, chat_name, chat_msgs in candidate_groups:
-        groups_evaluated += 1
-        digest_lines = [_format_msg_line(m) for m in chat_msgs[-28:]]
-        digest_body = "\n".join(digest_lines)
-        if len(digest_body) > 3600:
-            digest_body = digest_body[-3600:]
-        chat_kind = "群聊" if chat_type == "group" else "私聊"
+    existing_block = (
+        "\n".join(f"- {t}" for t in open_titles[:30])
+        if open_titles
+        else "（当前无未完成待办）"
+    )
+    done_block = (
+        "\n".join(f"- {t}" for t in done_titles[:30])
+        if done_titles
+        else "（无）"
+    )
 
-        existing_block = (
-            "\n".join(f"- {t}" for t in open_titles[:30])
-            if open_titles
-            else "（当前无未完成待办）"
-        )
-        done_block = (
-            "\n".join(f"- {t}" for t in done_titles[:30])
-            if done_titles
-            else "（无）"
-        )
+    def _extract_one_qq(entry: tuple[str, str, str, list[Any]]) -> tuple[str, str, dict[str, Any] | None, str, int, bool]:
+        chat_type, chat_id, chat_name, chat_msgs = entry
+        ordered_msgs = sorted(chat_msgs, key=lambda m: int(getattr(m, "timestamp", 0) or 0))
+        delivered_lines: list[str] = []
+        delivered_ts = 0
+        total_chars = 0
+        delivered_count = 0
+        for m in ordered_msgs[:28]:
+            line = _format_msg_line(m)
+            add_len = len(line) + (1 if delivered_lines else 0)
+            if delivered_lines and total_chars + add_len > 3600:
+                break
+            delivered_lines.append(line[:3600] if not delivered_lines else line)
+            total_chars += add_len
+            delivered_count += 1
+            mts = int(getattr(m, "timestamp", 0) or 0)
+            if mts > delivered_ts:
+                delivered_ts = mts
+        was_truncated = delivered_count < len(ordered_msgs)
+        digest_body = "\n".join(delivered_lines)
+        chat_kind = "群聊" if chat_type == "group" else "私聊"
         user_prompt = (
             f"当前时间：{now_str}\n"
             f"已有未完成待办（请勿重复输出）：\n{existing_block}\n\n"
@@ -605,7 +626,6 @@ def _run_qq_hybrid_source(
             f"过滤水群后的最新消息：\n{digest_body}\n\n"
             '请输出严格 JSON：{"tasks": [{"title": "...", "detail": "...", "due_text": "...", "priority": "high|medium|low", "category": "..."}]}。'
         )
-
         try:
             if llm_fn is not None:
                 parsed = llm_fn(
@@ -625,47 +645,75 @@ def _run_qq_hybrid_source(
                     max_tokens=900,
                     ollama_format=TODO_JSON_SCHEMA,
                 )
+            return chat_id, chat_name, parsed, "", delivered_ts, was_truncated
         except Exception as exc:
-            llm_errors.append(f"{chat_name}: {exc}")
+            return chat_id, chat_name, None, f"{chat_name}: {exc}", 0, was_truncated
+
+    groups_evaluated = len(candidate_groups)
+    # Run cloud LLM calls concurrently (bounded); keep local single-GPU Ollama & injected mocks deterministic
+    if llm_fn is None and backend != "ollama" and len(candidate_groups) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(candidate_groups))) as pool:
+            extracted_results = list(pool.map(_extract_one_qq, candidate_groups))
+    else:
+        extracted_results = [_extract_one_qq(entry) for entry in candidate_groups]
+
+    with store.batch():
+        for chat_id, chat_name, parsed, err_str, delivered_ts, was_truncated in extracted_results:
+            if err_str:
+                llm_errors.append(err_str)
+                failed_chat_ids.add(chat_id)
+                continue
+            if was_truncated and delivered_ts > 0:
+                partial_chat_wms[chat_id] = delivered_ts
+                has_partial_batch = True
+            raw_tasks = parsed.get("tasks") if isinstance(parsed, dict) else []
+            for item in (raw_tasks if isinstance(raw_tasks, list) else [])[:4]:
+                if not isinstance(item, dict):
+                    continue
+                title = " ".join(str(item.get("title") or "").strip().split())
+                if len(title) < 4:
+                    continue
+                if auto_todo_worker.is_fuzzy_duplicate(title, seen_titles):
+                    continue
+
+                detail = str(item.get("detail") or "").strip()[:300]
+                deadline = str(item.get("due_text") or item.get("deadline") or "").strip()[:40]
+                prio = _normalize_inbox_priority(str(item.get("priority") or "normal"), title=title)
+                src_title = chat_name if chat_name.lower().startswith("qq") else f"QQ · {chat_name}"
+
+                task, created = store.add_task(
+                    title=title[:80],
+                    detail=detail,
+                    owner="我",
+                    deadline=deadline,
+                    priority=prio,
+                    source_bundle_id=f"qq:{chat_id}",
+                    source_title=src_title[:80],
+                    source_platform="qq",
+                    deduplicate=True,
+                )
+                seen_titles.append(title)
+                if created:
+                    open_titles.append(task.title)
+                    added_tasks.append({**task.to_dict(), "source_app": task.source_platform})
+
+    # Per-chat safe watermark commit: NEVER advance past failed, quota-truncated, or digest-truncated messages!
+    unprocessed_chat_ids = failed_chat_ids | truncated_chat_ids
+    next_group_wms = dict(group_wms)
+    for cid, cts in candidate_group_wms.items():
+        if cid in unprocessed_chat_ids:
             continue
-
-        raw_tasks = parsed.get("tasks") if isinstance(parsed, dict) else []
-        for item in (raw_tasks if isinstance(raw_tasks, list) else [])[:4]:
-            if not isinstance(item, dict):
-                continue
-            title = " ".join(str(item.get("title") or "").strip().split())
-            if len(title) < 4:
-                continue
-            if auto_todo_worker.is_fuzzy_duplicate(title, seen_titles):
-                continue
-
-            detail = str(item.get("detail") or "").strip()[:300]
-            deadline = str(item.get("due_text") or item.get("deadline") or "").strip()[:40]
-            prio = _normalize_inbox_priority(str(item.get("priority") or "normal"), title=title)
-            src_title = chat_name if chat_name.lower().startswith("qq") else f"QQ · {chat_name}"
-
-            task, created = store.add_task(
-                title=title[:80],
-                detail=detail,
-                owner="我",
-                deadline=deadline,
-                priority=prio,
-                source_bundle_id=f"qq:{chat_id}",
-                source_title=src_title[:80],
-                source_platform="qq",
-                deduplicate=True,
-            )
-            seen_titles.append(title)
-            if created:
-                open_titles.append(task.title)
-                added_tasks.append({**asdict(task), "source_app": task.source_platform})
+        effective_ts = partial_chat_wms.get(cid, cts)
+        if effective_ts > int(next_group_wms.get(cid) or 0):
+            next_group_wms[cid] = effective_ts
 
     all_llm_failed = bool(groups_evaluated > 0 and len(llm_errors) == groups_evaluated)
     if not all_llm_failed:
+        safe_global_ts = prev_global_ts if (unprocessed_chat_ids or has_partial_batch) else max_msg_ts
         _save_watermarks(
             watermarks_path,
             {
-                "last_message_ts": max_msg_ts,
+                "last_message_ts": safe_global_ts,
                 "last_sync_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "source_mode": source_mode,
                 "groups": next_group_wms,
@@ -843,8 +891,9 @@ def _run_wecom_hybrid_source(
     watch_whitelist = {x.strip() for x in (hcfg.get("wecom_watch_groups") or []) if x.strip()}
     filtered_noise_count = 0
     grouped: dict[tuple[str, str, str], list[Any]] = defaultdict(list)
-    next_group_wms = dict(group_wms)
-    max_msg_ts = int(watermarks.get("last_message_ts") or 0)
+    candidate_group_wms: dict[str, int] = {}
+    prev_global_ts = int(watermarks.get("last_message_ts") or 0)
+    max_msg_ts = prev_global_ts
 
     for msg in messages:
         try:
@@ -868,8 +917,8 @@ def _run_wecom_hybrid_source(
         if lookback_hours <= 0 and prev_group_ts > 0 and m_ts > 0 and m_ts <= prev_group_ts:
             continue
 
-        if m_ts > int(next_group_wms.get(chat_id) or 0):
-            next_group_wms[chat_id] = m_ts
+        if m_ts > int(candidate_group_wms.get(chat_id) or 0):
+            candidate_group_wms[chat_id] = m_ts
 
         msg_text = str(_msg_get(msg, "text", "content", default="")).strip()
         if _is_wecom_noise(msg_text):
@@ -878,11 +927,13 @@ def _run_wecom_hybrid_source(
         grouped[(chat_type, chat_id, chat_name)].append(msg)
 
     max_groups = int(hcfg["wecom_max_groups"])
-    sorted_groups = sorted(
+    ranked_groups = sorted(
         grouped.items(),
         key=lambda item: max((int(_msg_get(m, "timestamp", "create_time", default=0) or 0) for m in item[1]), default=0),
         reverse=True,
-    )[:max_groups]
+    )
+    sorted_groups = ranked_groups[:max_groups]
+    truncated_chat_ids = {cid for (_, cid, _), _ in ranked_groups[max_groups:]}
 
     existing_all = store.list_tasks(include_done=True)
     open_titles = [t.title for t in existing_all if t.status != "done"]
@@ -895,6 +946,9 @@ def _run_wecom_hybrid_source(
     groups_evaluated = 0
     added_tasks: list[dict[str, Any]] = []
     llm_errors: list[str] = []
+    failed_chat_ids: set[str] = {str(x).strip() for x in (source_meta.get("failed_groups") or []) if str(x).strip()}
+    partial_chat_wms: dict[str, int] = {}
+    has_partial_batch = False
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     candidate_groups: list[tuple[str, str, str, list[Any]]] = []
@@ -918,24 +972,41 @@ def _run_wecom_hybrid_source(
             runtime_dir=str(worker_cfg.get("runtime_dir") or ""),
         )
 
-    for chat_type, chat_id, chat_name, chat_msgs in candidate_groups:
-        groups_evaluated += 1
-        digest_lines = [_format_wecom_msg_line(m) for m in chat_msgs[-28:]]
-        digest_body = "\n".join(digest_lines)
-        if len(digest_body) > 3600:
-            digest_body = digest_body[-3600:]
-        chat_kind = "企微群聊" if chat_type == "group" else "企微私聊"
+    existing_block = (
+        "\n".join(f"- {t}" for t in open_titles[:30])
+        if open_titles
+        else "（当前无未完成待办）"
+    )
+    done_block = (
+        "\n".join(f"- {t}" for t in done_titles[:30])
+        if done_titles
+        else "（无）"
+    )
 
-        existing_block = (
-            "\n".join(f"- {t}" for t in open_titles[:30])
-            if open_titles
-            else "（当前无未完成待办）"
+    def _extract_one_wecom(entry: tuple[str, str, str, list[Any]]) -> tuple[str, str, dict[str, Any] | None, str, int, bool]:
+        chat_type, chat_id, chat_name, chat_msgs = entry
+        ordered_msgs = sorted(
+            chat_msgs,
+            key=lambda m: int(_msg_get(m, "timestamp", "create_time", default=0) or 0),
         )
-        done_block = (
-            "\n".join(f"- {t}" for t in done_titles[:30])
-            if done_titles
-            else "（无）"
-        )
+        delivered_lines: list[str] = []
+        delivered_ts = 0
+        total_chars = 0
+        delivered_count = 0
+        for m in ordered_msgs[:28]:
+            line = _format_wecom_msg_line(m)
+            add_len = len(line) + (1 if delivered_lines else 0)
+            if delivered_lines and total_chars + add_len > 3600:
+                break
+            delivered_lines.append(line[:3600] if not delivered_lines else line)
+            total_chars += add_len
+            delivered_count += 1
+            mts = int(_msg_get(m, "timestamp", "create_time", default=0) or 0)
+            if mts > delivered_ts:
+                delivered_ts = mts
+        was_truncated = delivered_count < len(ordered_msgs)
+        digest_body = "\n".join(delivered_lines)
+        chat_kind = "企微群聊" if chat_type == "group" else "企微私聊"
         user_prompt = (
             f"当前时间：{now_str}\n"
             f"已有未完成待办（请勿重复输出）：\n{existing_block}\n\n"
@@ -944,7 +1015,6 @@ def _run_wecom_hybrid_source(
             f"过滤水群后的最新消息：\n{digest_body}\n\n"
             '请输出严格 JSON：{"tasks": [{"title": "...", "detail": "...", "due_text": "...", "priority": "high|medium|low", "category": "..."}]}。'
         )
-
         try:
             if llm_fn is not None:
                 parsed = llm_fn(
@@ -964,47 +1034,74 @@ def _run_wecom_hybrid_source(
                     max_tokens=900,
                     ollama_format=WECOM_TODO_JSON_SCHEMA,
                 )
+            return chat_id, chat_name, parsed, "", delivered_ts, was_truncated
         except Exception as exc:
-            llm_errors.append(f"{chat_name}: {exc}")
+            return chat_id, chat_name, None, f"{chat_name}: {exc}", 0, was_truncated
+
+    groups_evaluated = len(candidate_groups)
+    if llm_fn is None and backend != "ollama" and len(candidate_groups) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(candidate_groups))) as pool:
+            extracted_results = list(pool.map(_extract_one_wecom, candidate_groups))
+    else:
+        extracted_results = [_extract_one_wecom(entry) for entry in candidate_groups]
+
+    with store.batch():
+        for chat_id, chat_name, parsed, err_str, delivered_ts, was_truncated in extracted_results:
+            if err_str:
+                llm_errors.append(err_str)
+                failed_chat_ids.add(chat_id)
+                continue
+            if was_truncated and delivered_ts > 0:
+                partial_chat_wms[chat_id] = delivered_ts
+                has_partial_batch = True
+            raw_tasks = parsed.get("tasks") if isinstance(parsed, dict) else []
+            for item in (raw_tasks if isinstance(raw_tasks, list) else [])[:4]:
+                if not isinstance(item, dict):
+                    continue
+                title = " ".join(str(item.get("title") or "").strip().split())
+                if len(title) < 4:
+                    continue
+                if auto_todo_worker.is_fuzzy_duplicate(title, seen_titles):
+                    continue
+
+                detail = str(item.get("detail") or "").strip()[:300]
+                deadline = str(item.get("due_text") or item.get("deadline") or "").strip()[:40]
+                prio = _normalize_inbox_priority(str(item.get("priority") or "normal"), title=title)
+                src_title = chat_name if chat_name.startswith(("企微", "企业微信")) else f"企微 · {chat_name}"
+
+                task, created = store.add_task(
+                    title=title[:80],
+                    detail=detail,
+                    owner="我",
+                    deadline=deadline,
+                    priority=prio,
+                    source_bundle_id=f"wecom:{chat_id}",
+                    source_title=src_title[:80],
+                    source_platform="wecom",
+                    deduplicate=True,
+                )
+                seen_titles.append(title)
+                if created:
+                    open_titles.append(task.title)
+                    added_tasks.append({**task.to_dict(), "source_app": task.source_platform})
+
+    # Per-chat safe watermark commit: NEVER advance past failed, quota-truncated, or digest-truncated messages!
+    unprocessed_chat_ids = failed_chat_ids | truncated_chat_ids
+    next_group_wms = dict(group_wms)
+    for cid, cts in candidate_group_wms.items():
+        if cid in unprocessed_chat_ids:
             continue
-
-        raw_tasks = parsed.get("tasks") if isinstance(parsed, dict) else []
-        for item in (raw_tasks if isinstance(raw_tasks, list) else [])[:4]:
-            if not isinstance(item, dict):
-                continue
-            title = " ".join(str(item.get("title") or "").strip().split())
-            if len(title) < 4:
-                continue
-            if auto_todo_worker.is_fuzzy_duplicate(title, seen_titles):
-                continue
-
-            detail = str(item.get("detail") or "").strip()[:300]
-            deadline = str(item.get("due_text") or item.get("deadline") or "").strip()[:40]
-            prio = _normalize_inbox_priority(str(item.get("priority") or "normal"), title=title)
-            src_title = chat_name if chat_name.startswith(("企微", "企业微信")) else f"企微 · {chat_name}"
-
-            task, created = store.add_task(
-                title=title[:80],
-                detail=detail,
-                owner="我",
-                deadline=deadline,
-                priority=prio,
-                source_bundle_id=f"wecom:{chat_id}",
-                source_title=src_title[:80],
-                source_platform="wecom",
-                deduplicate=True,
-            )
-            seen_titles.append(title)
-            if created:
-                open_titles.append(task.title)
-                added_tasks.append({**asdict(task), "source_app": task.source_platform})
+        effective_ts = partial_chat_wms.get(cid, cts)
+        if effective_ts > int(next_group_wms.get(cid) or 0):
+            next_group_wms[cid] = effective_ts
 
     all_llm_failed = bool(groups_evaluated > 0 and len(llm_errors) == groups_evaluated)
     if not all_llm_failed:
+        safe_global_ts = prev_global_ts if (unprocessed_chat_ids or has_partial_batch) else max_msg_ts
         _save_watermarks(
             watermarks_path,
             {
-                "last_message_ts": max_msg_ts,
+                "last_message_ts": safe_global_ts,
                 "last_sync_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "source_mode": source_mode,
                 "groups": next_group_wms,
@@ -1351,76 +1448,98 @@ def run_hybrid_cycle(
     attempted = 0
     succeeded = 0
 
-    # 1. WeChat source
+    def _run_wechat_task() -> dict[str, Any]:
+        try:
+            runner = wechat_runner or auto_todo_worker.run_single_cycle
+            return runner(
+                w_cfg,
+                store=st,
+                force_refresh=force,
+                ignore_quiet_hours=force,
+                lookback_hours=lookback_hours,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": f"微信同步异常：{exc}", "added_count": 0, "completed_count": 0}
+
+    def _run_qq_task() -> dict[str, Any]:
+        try:
+            return _run_qq_hybrid_source(
+                st,
+                worker_cfg=w_cfg,
+                hybrid_cfg=h_cfg,
+                qq_manager=qq_manager,
+                watermarks_path=qq_watermarks_path or QQ_HYBRID_WATERMARKS_PATH,
+                lookback_hours=lookback_hours,
+                llm_fn=llm_fn,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": f"QQ 同步异常：{exc}", "added_count": 0, "completed_count": 0}
+
+    def _run_wecom_task() -> dict[str, Any]:
+        try:
+            return _run_wecom_hybrid_source(
+                st,
+                worker_cfg=w_cfg,
+                hybrid_cfg=h_cfg,
+                wecom_source=wecom_source,
+                watermarks_path=wecom_watermarks_path or WECOM_HYBRID_WATERMARKS_PATH,
+                lookback_hours=lookback_hours,
+                llm_fn=llm_fn,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": f"企微同步异常：{exc}", "added_count": 0, "completed_count": 0}
+
+    active_jobs: list[tuple[str, Callable[[], dict[str, Any]]]] = []
     if "wechat" in req_sources:
         if not h_cfg["wechat_enabled"]:
             wechat_res = {"ok": True, "skipped": True, "reason": "微信同步已在混合配置中关闭", "added_count": 0, "completed_count": 0}
         else:
-            attempted += 1
-            try:
-                runner = wechat_runner or auto_todo_worker.run_single_cycle
-                wechat_res = runner(
-                    w_cfg,
-                    store=st,
-                    force_refresh=force,
-                    ignore_quiet_hours=force,
-                    lookback_hours=lookback_hours,
-                )
-            except Exception as exc:
-                wechat_res = {"ok": False, "error": f"微信同步异常：{exc}", "added_count": 0, "completed_count": 0}
-
-            if wechat_res.get("ok"):
-                succeeded += 1
-            else:
-                errors.append(f"WeChat: {wechat_res.get('error') or '同步失败'}")
-
-    # 2. QQ source (completely isolated from WeChat/WeCom failures)
+            active_jobs.append(("wechat", _run_wechat_task))
     if "qq" in req_sources:
         if not h_cfg["qq_enabled"]:
             qq_res = {"ok": True, "skipped": True, "reason": "QQ 同步已在混合配置中关闭", "added_count": 0, "completed_count": 0}
         else:
-            attempted += 1
-            try:
-                qq_res = _run_qq_hybrid_source(
-                    st,
-                    worker_cfg=w_cfg,
-                    hybrid_cfg=h_cfg,
-                    qq_manager=qq_manager,
-                    watermarks_path=qq_watermarks_path or QQ_HYBRID_WATERMARKS_PATH,
-                    lookback_hours=lookback_hours,
-                    llm_fn=llm_fn,
-                )
-            except Exception as exc:
-                qq_res = {"ok": False, "error": f"QQ 同步异常：{exc}", "added_count": 0, "completed_count": 0}
-
-            if qq_res.get("ok"):
-                succeeded += 1
-            else:
-                errors.append(f"QQ: {qq_res.get('error') or '同步失败'}")
-
-    # 3. WeCom (企业微信) source (completely isolated from WeChat/QQ failures)
+            active_jobs.append(("qq", _run_qq_task))
     if "wecom" in req_sources:
         if not h_cfg["wecom_enabled"]:
             wecom_res = {"ok": True, "skipped": True, "reason": "企业微信同步已在混合配置中关闭", "added_count": 0, "completed_count": 0}
         else:
-            attempted += 1
-            try:
-                wecom_res = _run_wecom_hybrid_source(
-                    st,
-                    worker_cfg=w_cfg,
-                    hybrid_cfg=h_cfg,
-                    wecom_source=wecom_source,
-                    watermarks_path=wecom_watermarks_path or WECOM_HYBRID_WATERMARKS_PATH,
-                    lookback_hours=lookback_hours,
-                    llm_fn=llm_fn,
-                )
-            except Exception as exc:
-                wecom_res = {"ok": False, "error": f"企微同步异常：{exc}", "added_count": 0, "completed_count": 0}
+            active_jobs.append(("wecom", _run_wecom_task))
 
-            if wecom_res.get("ok"):
-                succeeded += 1
-            else:
-                errors.append(f"WeCom: {wecom_res.get('error') or '同步失败'}")
+    attempted = len(active_jobs)
+    job_outputs: dict[str, dict[str, Any]] = {}
+    if len(active_jobs) <= 1:
+        for name, fn in active_jobs:
+            job_outputs[name] = fn()
+    else:
+        # Execute WeChat / QQ / WeCom concurrently so a slow/offline source never stalls healthy ones
+        with ThreadPoolExecutor(max_workers=len(active_jobs)) as pool:
+            fut_map = {pool.submit(fn): name for name, fn in active_jobs}
+            for fut in as_completed(fut_map):
+                name = fut_map[fut]
+                try:
+                    job_outputs[name] = fut.result()
+                except Exception as exc:
+                    job_outputs[name] = {"ok": False, "error": str(exc), "added_count": 0, "completed_count": 0}
+
+    if "wechat" in job_outputs:
+        wechat_res = job_outputs["wechat"]
+        if wechat_res.get("ok"):
+            succeeded += 1
+        else:
+            errors.append(f"WeChat: {wechat_res.get('error') or '同步失败'}")
+    if "qq" in job_outputs:
+        qq_res = job_outputs["qq"]
+        if qq_res.get("ok"):
+            succeeded += 1
+        else:
+            errors.append(f"QQ: {qq_res.get('error') or '同步失败'}")
+    if "wecom" in job_outputs:
+        wecom_res = job_outputs["wecom"]
+        if wecom_res.get("ok"):
+            succeeded += 1
+        else:
+            errors.append(f"WeCom: {wecom_res.get('error') or '同步失败'}")
 
     wechat_added = int((wechat_res or {}).get("added_count") or 0)
     qq_added = int((qq_res or {}).get("added_count") or 0)

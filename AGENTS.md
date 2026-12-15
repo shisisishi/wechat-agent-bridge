@@ -13,13 +13,13 @@ wechat-agent-bridge/
 ├── requirements.txt                # Pure-wheel Python deps: PySide6, Pillow, pywin32, cryptography (no C compiler needed)
 ├── bridge/                         # Core unified workbench, storage, LLM client, 3-way hybrid sync & updater
 │   ├── config.py                   # Runtime data dir (~/.wechat-agent-bridge) & BridgeConfig
-│   ├── storage.py                  # Shared SQLite inbox.db (tasks with source platform metadata)
-│   ├── llm_client.py               # Stdlib-only multi-backend LLM client (Ollama / DeepSeek / LM Studio / OpenAI-compatible)
-│   ├── lead_time.py                # Deadline parser & 3-day / 7-day early pin rules
-│   ├── auto_todo_worker.py         # WeChat incremental noise filter & LLM extraction worker
-│   ├── hybrid_worker.py            # 3-way WeChat + QQ + WeCom orchestrator with partial-failure isolation
-│   ├── desktop_todo_app.py         # PySide6 Studio + Floating Mini-Widget + Edge Pill + 6 synchronized themes
-│   ├── mobile_todo_server.py       # Isolated port-5201 mobile PWA sync (to-do table only, chat paths return 404)
+│   ├── storage.py                  # Shared SQLite WAL inbox.db (persistent pool, batch(), add_tasks_batch(), update/restore/bulk ops, versioned read cache)
+│   ├── llm_client.py               # Stdlib-only multi-backend LLM client (Ollama / DeepSeek / LM Studio / OpenAI-compatible, 429/5xx retry + json_mode fallback cache)
+│   ├── lead_time.py                # Precompiled & LRU-cached deadline parser & 3-day / 7-day early pin rules
+│   ├── auto_todo_worker.py         # WeChat incremental noise filter, lossless bigram-pruned fuzzy dedup & LLM extraction worker
+│   ├── hybrid_worker.py            # Parallel 3-way WeChat + QQ + WeCom orchestrator with per-chat safe watermarks & concurrent LLM calls
+│   ├── desktop_todo_app.py         # PySide6 Studio + Floating Mini-Widget + Edge Pill + 6 skins + Ctrl+K palette + Smart Buckets + Inline Edit + Ctrl+Z Undo + diffed card pool
+│   ├── mobile_todo_server.py       # Isolated port-5201 mobile PWA sync (to-do table + sanitized sync summaries only, chat paths 404, ETag/304, Gzip, SSE /api/events, PATCH/restore/bulk-toggle)
 │   ├── updater.py                  # GitHub release checker & safe Git/ZIP updater (protects .env, *.db, user configs)
 │   └── wechat_db_client.py         # Local WeChat 4.x path discovery, wechat-cli bridge, MCP registration helper
 ├── qq_todo/                        # Standalone QQNT read-only package (pure-Python SQLCipher 4 + read-only OneBot 11)
@@ -46,8 +46,9 @@ wechat-agent-bridge/
 ## 2. Hard Safety & Compliance Rules (MUST FOLLOW)
 
 1. **Strictly Read-Only**: NEVER add message-sending APIs, third-party protocol logins, DLL injection, or memory/process hooking for WeChat, QQ, or WeCom (`WXWork.exe`).
-2. **Never Mutate Live Client Databases**: Always read WeChat, QQNT (`nt_msg.db`), and WXWork databases strictly read-only (immutable copy / `mode=ro`).
-3. **Never Leak or Commit Secrets**:
+2. **Never Mutate Live Client Databases**: Always read WeChat, QQNT (`nt_msg.db`), and WXWork databases strictly read-only (immutable copy / `mode=ro`), including `InboxStore.import_from_qq_store()` (never `CREATE INDEX` or write to external source DBs).
+3. **Preserve Per-Chat Watermarks on Errors**: In `bridge/hybrid_worker.py`, advance watermarks ONLY for chats that succeeded or contained only noise; never advance watermarks for failed or `max_groups`-truncated chats.
+4. **Never Leak or Commit Secrets**:
    - Never hardcode or commit API keys, `CorpID`, `Token`, `EncodingAESKey`, `webhook_secret`, or personal Windows paths.
    - User runtime data lives outside the repo in `~/.wechat-agent-bridge/` (unified inbox, AI & hybrid configs), `~/.wechat_agent_bridge/` (WeCom `wecom_config.json`, `wecom_drop/`, `wecom_inbox.db`, overridable via `WECOM_TODO_HOME`), and `~/.qq-todo-studio/` (standalone QQ).
    - Always mask keys/tokens when printing diagnostics.

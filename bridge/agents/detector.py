@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import plistlib
+import re
 import shutil
+import struct
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -27,14 +30,101 @@ class WeChatEnvironment:
     supports_native_share: bool = False
 
 
+_VERSION_DIR_RE = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?$")
+
+
 def _parse_version_tuple(version_str: str) -> tuple[int, ...]:
     nums = []
-    for part in version_str.split("."):
+    for part in str(version_str or "").strip().split("."):
         try:
             nums.append(int(part))
         except ValueError:
             break
     return tuple(nums)
+
+
+def _read_pe_file_version(exe_path: Path) -> str:
+    """Read Windows PE FileVersion via version.dll (sub-ms, zero subprocess, 64-bit safe)."""
+    if sys.platform != "win32" or not exe_path.is_file():
+        return ""
+    try:
+        from ctypes import wintypes
+
+        ver_dll = ctypes.WinDLL("version", use_last_error=True)
+        get_size = ver_dll.GetFileVersionInfoSizeW
+        get_size.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+        get_size.restype = wintypes.DWORD
+
+        get_info = ver_dll.GetFileVersionInfoW
+        get_info.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+        get_info.restype = wintypes.BOOL
+
+        query_val = ver_dll.VerQueryValueW
+        query_val.argtypes = [
+            ctypes.c_void_p,
+            wintypes.LPCWSTR,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.UINT),
+        ]
+        query_val.restype = wintypes.BOOL
+
+        dummy = wintypes.DWORD(0)
+        size = int(get_size(str(exe_path), ctypes.byref(dummy)))
+        if size <= 0:
+            return ""
+        buf = ctypes.create_string_buffer(size)
+        if not get_info(str(exe_path), 0, size, buf):
+            return ""
+        val_ptr = ctypes.c_void_p(0)
+        val_len = wintypes.UINT(0)
+        if not query_val(buf, "\\", ctypes.byref(val_ptr), ctypes.byref(val_len)):
+            return ""
+        if not val_ptr.value or val_len.value < 16:
+            return ""
+        raw_fixed = ctypes.string_at(val_ptr.value, 16)
+        sig, _struc_ver, ms, ls = struct.unpack("<4I", raw_fixed)
+        if sig != 0xFEEF04BD:
+            return ""
+        return f"{(ms >> 16) & 0xFFFF}.{ms & 0xFFFF}.{(ls >> 16) & 0xFFFF}.{ls & 0xFFFF}"
+    except Exception:
+        return ""
+
+
+def _detect_newest_version_subdir(install_dir: Path) -> str:
+    """Inspect versioned subdirectories (e.g. `4.2.1.11`) inside a WeChat install directory."""
+    if not install_dir.is_dir():
+        return ""
+    best_str = ""
+    best_tuple: tuple[int, ...] = ()
+    try:
+        for child in install_dir.iterdir():
+            if not child.is_dir():
+                continue
+            name = child.name.strip()
+            if not _VERSION_DIR_RE.match(name):
+                continue
+            vt = _parse_version_tuple(name)
+            if vt > best_tuple:
+                best_tuple = vt
+                best_str = name
+    except OSError:
+        pass
+    return best_str
+
+
+def _resolve_wechat_exe_from_path(raw_path: str) -> tuple[Path | None, Path | None]:
+    if not raw_path:
+        return None, None
+    p = Path(raw_path)
+    if p.is_file():
+        return p, p.parent
+    if p.is_dir():
+        for exe_name in ("Weixin.exe", "WeChat.exe"):
+            cand = p / exe_name
+            if cand.is_file():
+                return cand, p
+        return None, p
+    return None, None
 
 
 def detect_wechat_environment() -> WeChatEnvironment:
@@ -58,6 +148,23 @@ def detect_wechat_environment() -> WeChatEnvironment:
     if winreg is None:
         return env
 
+    candidate_versions: list[str] = []
+    candidate_dirs: list[str] = []
+
+    # 1. Tencent runtime registry keys (accurately track custom install roots like Weixin 4.x)
+    for reg_path in (r"Software\Tencent\Weixin", r"Software\Tencent\WeChat"):
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(hive, reg_path) as key:
+                    val = str(winreg.QueryValueEx(key, "InstallPath")[0]).strip().strip('"')
+                    if val:
+                        env.installed = True
+                        if val not in candidate_dirs:
+                            candidate_dirs.append(val)
+            except OSError:
+                continue
+
+    # 2. Windows Uninstall registry keys (may lag behind in-place auto-updates, so treated as one signal)
     uninstall_roots = [
         (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
         (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
@@ -75,11 +182,15 @@ def detect_wechat_environment() -> WeChatEnvironment:
                             if any(k in display_name for k in ("微信", "WeChat", "Weixin")):
                                 env.installed = True
                                 try:
-                                    env.version = str(winreg.QueryValueEx(item, "DisplayVersion")[0])
+                                    dv = str(winreg.QueryValueEx(item, "DisplayVersion")[0]).strip()
+                                    if dv:
+                                        candidate_versions.append(dv)
                                 except OSError:
                                     pass
                                 try:
-                                    env.install_path = str(winreg.QueryValueEx(item, "InstallLocation")[0]).strip('"')
+                                    loc = str(winreg.QueryValueEx(item, "InstallLocation")[0]).strip().strip('"')
+                                    if loc and loc not in candidate_dirs:
+                                        candidate_dirs.append(loc)
                                 except OSError:
                                     pass
                                 break
@@ -87,18 +198,41 @@ def detect_wechat_environment() -> WeChatEnvironment:
                         continue
         except OSError:
             continue
-        if env.installed:
-            break
 
-    if not env.install_path:
-        for reg_path in (r"Software\Tencent\Weixin", r"Software\Tencent\WeChat"):
-            try:
-                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path) as key:
-                    env.install_path = str(winreg.QueryValueEx(key, "InstallPath")[0]).strip('"')
-                    env.installed = True
-                    break
-            except OSError:
-                continue
+    # 3. Inspect actual Weixin.exe / WeChat.exe PE FileVersion & newest versioned subdirectory
+    best_exe_dir = ""
+    for raw_loc in candidate_dirs:
+        exe_p, dir_p = _resolve_wechat_exe_from_path(raw_loc)
+        if exe_p is not None:
+            if not best_exe_dir:
+                best_exe_dir = str(dir_p or exe_p.parent)
+            pe_ver = _read_pe_file_version(exe_p)
+            if pe_ver:
+                candidate_versions.append(pe_ver)
+        if dir_p is not None:
+            if not best_exe_dir:
+                best_exe_dir = str(dir_p)
+            sub_ver = _detect_newest_version_subdir(dir_p)
+            if sub_ver:
+                candidate_versions.append(sub_ver)
+                sub_exe = dir_p / sub_ver / "Weixin.exe"
+                if sub_exe.is_file():
+                    pe_sub = _read_pe_file_version(sub_exe)
+                    if pe_sub:
+                        candidate_versions.append(pe_sub)
+
+    if best_exe_dir:
+        env.install_path = best_exe_dir
+    elif candidate_dirs:
+        env.install_path = candidate_dirs[0]
+
+    # Pick the highest valid semantic version (avoids stale Uninstall DisplayVersion on 4.2.x auto-updates)
+    if candidate_versions:
+        valid_vers = [v for v in candidate_versions if _parse_version_tuple(v)]
+        if valid_vers:
+            env.version = max(valid_vers, key=_parse_version_tuple)
+        else:
+            env.version = candidate_versions[0]
 
     if env.version:
         vt = _parse_version_tuple(env.version)
@@ -132,12 +266,56 @@ def _find_cli_executable(names: list[str]) -> str:
     return ""
 
 
+def _find_codex_msix_fast_registry() -> tuple[str, str]:
+    """Sub-millisecond Windows Registry lookup for OpenAI.Codex MSIX (avoids spawning PowerShell)."""
+    if sys.platform != "win32" or winreg is None:
+        return "", ""
+    reg_root = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_root) as root:
+            count = winreg.QueryInfoKey(root)[0]
+            for i in range(count):
+                try:
+                    pkg_name = winreg.EnumKey(root, i)
+                except OSError:
+                    continue
+                if not pkg_name.startswith("OpenAI.Codex_"):
+                    continue
+                try:
+                    with winreg.OpenKey(root, pkg_name) as item:
+                        install_loc = str(winreg.QueryValueEx(item, "PackageRootFolder")[0]).strip()
+                except OSError:
+                    install_loc = ""
+                # PackageFamilyName is Name_PublisherId (split off version & arch)
+                parts = pkg_name.split("_")
+                pfn = f"{parts[0]}_{parts[-1]}" if len(parts) >= 2 else ""
+                cli_path = ""
+                if install_loc:
+                    bundled = Path(install_loc) / "app" / "resources" / "codex.exe"
+                    if bundled.exists():
+                        cli_path = str(bundled)
+                aumid = f"shell:AppsFolder\\{pfn}!App" if pfn else ""
+                if cli_path or aumid:
+                    return cli_path, aumid
+    except OSError:
+        pass
+    return "", ""
+
+
 def _find_codex_cli_and_aumid() -> tuple[str, str]:
     cli_path = _find_cli_executable(["codex.exe", "codex.cmd", "codex"])
     aumid = ""
 
-    # Query OpenAI.Codex MSIX via Get-AppxPackage on Windows only (WindowsApps directory itself blocks listing)
+    # Fast sub-millisecond Registry path first; fall back to PowerShell only if absent
     if sys.platform == "win32":
+        reg_cli, reg_aumid = _find_codex_msix_fast_registry()
+        if reg_cli and not cli_path:
+            cli_path = reg_cli
+        if reg_aumid:
+            aumid = reg_aumid
+        if cli_path or aumid:
+            return cli_path, aumid
+
         try:
             proc = subprocess.run(
                 [

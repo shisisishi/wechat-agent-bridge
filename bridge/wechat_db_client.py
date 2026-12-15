@@ -85,8 +85,42 @@ def _read_registry_save_path() -> Path | None:
     return None
 
 
+def _account_activity_score(db_dir: Path) -> tuple[float, int]:
+    """Compute (latest_db_mtime, message_db_bytes) using actual SQLite/WAL files, not parent folder mtime."""
+    latest_mtime = 0.0
+    msg_bytes = 0
+    probe_subdirs = ("message", "session", "contact")
+    for sub_name in probe_subdirs:
+        sub_dir = db_dir / sub_name
+        if not sub_dir.is_dir():
+            continue
+        try:
+            for item in sub_dir.iterdir():
+                if not item.is_file():
+                    continue
+                lname = item.name.lower()
+                if not (lname.endswith(".db") or lname.endswith(".db-wal") or lname.endswith(".db-shm")):
+                    continue
+                try:
+                    st = item.stat()
+                except OSError:
+                    continue
+                if st.st_mtime > latest_mtime:
+                    latest_mtime = st.st_mtime
+                if sub_name == "message" and lname.endswith(".db"):
+                    msg_bytes += int(st.st_size)
+        except OSError:
+            continue
+    if latest_mtime <= 0.0:
+        try:
+            latest_mtime = db_dir.stat().st_mtime
+        except OSError:
+            latest_mtime = 0.0
+    return latest_mtime, msg_bytes
+
+
 def detect_wechat_db_paths() -> WeChatDBPaths:
-    """Locate Windows WeChat 4.x installation and xwechat_files/*/db_storage directory (path check only)."""
+    """Locate Windows/macOS WeChat 4.x installation and active xwechat_files/*/db_storage directory (read-only)."""
     env = detect_wechat_environment()
     wx_exe = ""
     if env.install_path:
@@ -128,7 +162,7 @@ def detect_wechat_db_paths() -> WeChatDBPaths:
             ]
         )
 
-    found_accounts: list[tuple[float, Path, Path]] = []  # (mtime, account_dir, db_storage)
+    found_accounts: list[tuple[tuple[float, int], Path, Path]] = []  # ((mtime, bytes), account_dir, db_storage)
     seen_db_dirs: set[str] = set()
 
     for base in candidate_bases:
@@ -146,11 +180,8 @@ def detect_wechat_db_paths() -> WeChatDBPaths:
                     if key in seen_db_dirs:
                         continue
                     seen_db_dirs.add(key)
-                    try:
-                        mtime = db_dir.stat().st_mtime
-                    except OSError:
-                        mtime = 0.0
-                    found_accounts.append((mtime, sub, db_dir))
+                    score = _account_activity_score(db_dir)
+                    found_accounts.append((score, sub, db_dir))
         except OSError:
             continue
 
@@ -166,14 +197,35 @@ def detect_wechat_db_paths() -> WeChatDBPaths:
 
 
 def find_node_executable() -> str:
-    """Locate Node.js executable on Windows and macOS (Apple Silicon / Intel)."""
+    """Locate Node.js executable dynamically on Windows and macOS (zero hardcoded personal paths)."""
+    env_node = os.environ.get("NODE_EXE", "").strip().strip('"')
+    if env_node and Path(env_node).is_file():
+        return env_node
     found = shutil.which("node")
     if found:
         return found
+    if os.name == "nt":
+        try:
+            import winreg  # type: ignore
+
+            for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+                for rk in (r"SOFTWARE\Node.js", r"SOFTWARE\WOW6432Node\Node.js"):
+                    try:
+                        with winreg.OpenKey(hive, rk) as k:
+                            inst = str(winreg.QueryValueEx(k, "InstallPath")[0]).strip().strip('"')
+                            if inst:
+                                cand = Path(inst) / "node.exe"
+                                if cand.is_file():
+                                    return str(cand)
+                    except OSError:
+                        continue
+        except Exception:
+            pass
     for cand in (
         Path("/opt/homebrew/bin/node"),
         Path("/usr/local/bin/node"),
         Path("C:/Program Files/nodejs/node.exe"),
+        Path("C:/Program Files (x86)/nodejs/node.exe"),
         Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "nodejs" / "node.exe",
     ):
         if cand.is_file():
@@ -377,8 +429,8 @@ class WeChatCLIService:
     """Lifecycle manager for the bundled Node.js wechat-cli local server."""
 
     def __init__(self, project_root: Path, port: int = DEFAULT_WECHAT_CLI_PORT) -> None:
-        self.project_root = project_root
-        self.cli_dir = project_root / "third_party" / "wechat-cli"
+        self.project_root = Path(project_root).resolve()
+        self.cli_dir = self.project_root / "third_party" / "wechat-cli"
         self.dist_entry = self.cli_dir / "dist" / "index.js"
         self.port = int(port)
         self._proc: subprocess.Popen[Any] | None = None
@@ -441,7 +493,7 @@ class WeChatCLIService:
             pid_filter = " OR ".join(f"ProcessId={pid}" for pid in sorted(port_pids))
             ps = (
                 f"Get-CimInstance Win32_Process -Filter \"{pid_filter}\" | "
-                "Where-Object { $_.Name -match '^node\\.exe$' -and $_.CommandLine -match 'wechat-cli.*\\bweb\\b' } | "
+                "Where-Object { $_.Name -match '^node\\.exe$' -and $_.CommandLine -match '(wechat-cli|dist[\\\\/]index\\.js).*\\bweb\\b' } | "
                 "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Write-Output $_.ProcessId }"
             )
             out = subprocess.check_output(
@@ -450,7 +502,7 @@ class WeChatCLIService:
                 encoding="utf-8",
                 errors="ignore",
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                timeout=6,
+                timeout=15,
             )
             for ln in out.splitlines():
                 if ln.strip().isdigit():
@@ -461,7 +513,7 @@ class WeChatCLIService:
             return killed
         return killed
 
-    def start(self, wait_ready_sec: float = 7.0) -> tuple[bool, str]:
+    def start(self, wait_ready_sec: float = 15.0) -> tuple[bool, str]:
         if not self.is_built():
             return False, f"未找到编译产物：{self.dist_entry}（请先在 third_party/wechat-cli 运行 npm install && npm run build）"
 
@@ -502,7 +554,7 @@ class WeChatCLIService:
 
         deadline = time.monotonic() + wait_ready_sec
         while time.monotonic() < deadline:
-            if cli.is_alive(timeout=0.8):
+            if cli.is_alive(timeout=1.5):
                 return True, f"本地直连服务已启动 ({self.base_url})"
             if self._proc.poll() is not None:
                 code = self._proc.returncode

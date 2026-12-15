@@ -192,10 +192,107 @@ def cross_verify_keys(db_files, salt_to_dbs, key_map):
                 break
 
 
+def derive_enc_key_from_passphrase(passphrase_hex: str, salt_bytes: bytes, kdf_iter: int = 256000) -> bytes:
+    """Derive per-DB SQLCipher 4 32-byte enc_key from a 64-hex account master passphrase."""
+    raw = bytes.fromhex(passphrase_hex.strip())
+    return hashlib.pbkdf2_hmac("sha512", raw, salt_bytes, int(kdf_iter), dklen=KEY_SZ)
+
+
+def try_reuse_existing_keys(existing_file, db_files, salt_to_dbs, key_map, remaining_salts):
+    """Verify and reuse valid cached keys from an existing all_keys.json (survives WeChat 4.2.x updates)."""
+    if not existing_file or not os.path.isfile(existing_file):
+        return 0
+    try:
+        with open(existing_file, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        return 0
+    if not isinstance(data, dict):
+        return 0
+
+    candidate_hexes = []
+    seen_hex = set()
+    for k, v in data.items():
+        if k.startswith("_") or not isinstance(v, dict):
+            continue
+        ek = str(v.get("enc_key") or "").strip()
+        if len(ek) == 64 and ek not in seen_hex:
+            seen_hex.add(ek)
+            candidate_hexes.append((str(v.get("salt") or "").strip().lower(), ek))
+
+    matched = 0
+    for salt_hex in list(remaining_salts):
+        page1 = next((p1 for _, _, _, s, p1 in db_files if s == salt_hex), None)
+        if page1 is None:
+            continue
+        # Prioritize matching salt first, then cross-check remaining cached keys
+        ordered = [ek for s, ek in candidate_hexes if s == salt_hex] + [ek for s, ek in candidate_hexes if s != salt_hex]
+        for ek in ordered:
+            try:
+                enc_key = bytes.fromhex(ek)
+            except ValueError:
+                continue
+            if verify_enc_key(enc_key, page1):
+                key_map[salt_hex] = ek
+                remaining_salts.discard(salt_hex)
+                matched += 1
+                break
+    return matched
+
+
+def try_derive_from_passphrase(passphrase_hex, db_files, salt_to_dbs, key_map, remaining_salts):
+    """Verify and derive per-DB enc_keys from a user-supplied 64-hex master passphrase (PBKDF2-SHA512 256000)."""
+    clean = str(passphrase_hex or "").strip()
+    if clean.lower().startswith("x'") and clean.endswith("'"):
+        clean = clean[2:-1].strip()
+    if len(clean) != 64:
+        return 0
+    try:
+        bytes.fromhex(clean)
+    except ValueError:
+        return 0
+
+    matched = 0
+    for salt_hex in list(remaining_salts):
+        page1 = next((p1 for _, _, _, s, p1 in db_files if s == salt_hex), None)
+        if page1 is None:
+            continue
+        salt_bytes = page1[:SALT_SZ]
+        for kdf_iter in (256000, 64000):
+            enc_key = derive_enc_key_from_passphrase(clean, salt_bytes, kdf_iter=kdf_iter)
+            if verify_enc_key(enc_key, page1):
+                key_map[salt_hex] = enc_key.hex()
+                remaining_salts.discard(salt_hex)
+                matched += 1
+                break
+    return matched
+
+
+def load_saved_passphrase_hint():
+    """Optionally load a user-provided 64-hex passphrase from env or ~/.wcdb-key-tool/wechat-passphrase.json."""
+    env_p = os.environ.get("WECHAT_DB_PASSPHRASE", "").strip()
+    if env_p:
+        return env_p
+    hint_path = os.path.join(os.path.expanduser("~"), ".wcdb-key-tool", "wechat-passphrase.json")
+    if os.path.isfile(hint_path):
+        try:
+            with open(hint_path, encoding="utf-8") as fh:
+                obj = json.load(fh)
+            if isinstance(obj, dict):
+                val = str(obj.get("passphrase") or obj.get("raw_key") or "").strip()
+                if len(val) == 64:
+                    return val
+        except Exception:
+            pass
+    return ""
+
+
 def parse_args():
     import argparse
     p = argparse.ArgumentParser()
     p.add_argument("--args", type=str, default=None)
+    p.add_argument("--passphrase", type=str, default=None, help="Optional 64-hex account master passphrase (WeChat 4.1.12+/4.2.x)")
+    p.add_argument("--existing-keys", type=str, default=None, help="Optional existing all_keys.json to verify and reuse")
     p.add_argument("positional", nargs="?", default=None)
     return p.parse_args()
 
@@ -205,24 +302,36 @@ def main():
     project_dir = os.path.dirname(script_dir)
 
     db_dir = os.environ.get("WECHAT_DB_SRC_PATH", "")
+    passphrase_hex = ""
+    existing_keys_path = os.environ.get("WECHAT_KEYS_FILE", "")
     parsed = parse_args()
     if parsed.args:
         try:
             a = json.loads(parsed.args)
             db_dir = a.get("db_dir") or a.get("wechat_path") or db_dir
+            passphrase_hex = a.get("passphrase") or passphrase_hex
+            existing_keys_path = a.get("existing_keys") or existing_keys_path
         except (json.JSONDecodeError, AttributeError):
             pass
     elif parsed.positional:
         db_dir = parsed.positional
+    if parsed.passphrase:
+        passphrase_hex = parsed.passphrase.strip()
+    if parsed.existing_keys:
+        existing_keys_path = parsed.existing_keys.strip()
+    if not passphrase_hex:
+        passphrase_hex = load_saved_passphrase_hint()
 
     if not db_dir:
         print("[ERROR] 未指定数据库目录，请设置 WECHAT_DB_SRC_PATH 环境变量或通过 --args 传入", file=sys.stderr)
         sys.exit(1)
 
     out_file = os.path.join(script_dir, "all_keys.json")
+    if not existing_keys_path and os.path.isfile(out_file):
+        existing_keys_path = out_file
 
     print("=" * 60)
-    print("  WeChat V4 SQLCipher 4 密钥提取")
+    print("  WeChat V4 SQLCipher 4 密钥提取 (兼容 4.0 ~ 4.2.x 复用/派生)")
     print("=" * 60)
     print(f"  DB目录: {db_dir}")
 
@@ -235,57 +344,72 @@ def main():
     for salt_hex, dbs in sorted(salt_to_dbs.items(), key=lambda x: len(x[1]), reverse=True):
         print(f"  salt {salt_hex}: {', '.join(dbs)}")
 
-    pids = get_pids()
-    for pid, mem_kb in pids:
-        print(f"[+] Weixin.exe PID={pid} ({mem_kb // 1024}MB)")
-
-    hex_re = re.compile(rb"x'([0-9a-fA-F]{64,192})'")
     key_map = {}
     remaining_salts = set(salt_to_dbs.keys())
     all_hex_matches = 0
     t0 = time.time()
 
-    for pid, mem_kb in pids:
-        h = kernel32.OpenProcess(0x0010 | 0x0400, False, pid)
-        if not h:
-            print(f"[WARN] 无法打开进程 PID={pid}")
-            continue
+    # Stage 0: Verify and reuse existing valid keys in all_keys.json (survives WeChat 4.2.x upgrades!)
+    reused = try_reuse_existing_keys(existing_keys_path, db_files, salt_to_dbs, key_map, remaining_salts)
+    if reused:
+        print(f"\n[+] 已复用并校验通过现有缓存密钥: {reused}/{len(salt_to_dbs)} salts")
 
-        try:
-            regions = enum_regions(h)
-            total_bytes = sum(s for _, s in regions)
-            total_mb = total_bytes / 1024 / 1024
-            print(f"\n[*] 扫描 PID={pid} ({total_mb:.0f}MB, {len(regions)} regions)")
+    # Stage 1: Derive from user-provided 64-hex master passphrase if available (WeChat 4.1.12+ / 4.2.x)
+    if remaining_salts and passphrase_hex:
+        derived = try_derive_from_passphrase(passphrase_hex, db_files, salt_to_dbs, key_map, remaining_salts)
+        if derived:
+            print(f"[+] 通过主密钥派生并校验通过: {derived} salts")
 
-            scanned_bytes = 0
-            for reg_idx, (base, size) in enumerate(regions):
-                data = read_mem(h, base, size)
-                scanned_bytes += size
-                if not data:
-                    continue
+    # Stage 2: Strictly read-only memory scan for WeChat 4.0.x / early 4.1.x
+    pids = []
+    if remaining_salts:
+        pids = get_pids()
+        for pid, mem_kb in pids:
+            print(f"[+] Weixin.exe PID={pid} ({mem_kb // 1024}MB)")
 
-                all_hex_matches += scan_memory_for_keys(
-                    data, hex_re, db_files, salt_to_dbs,
-                    key_map, remaining_salts, base, pid,
-                )
+        hex_re = re.compile(rb"x'([0-9a-fA-F]{64,192})'")
 
-                if (reg_idx + 1) % 200 == 0:
-                    elapsed = time.time() - t0
-                    progress = scanned_bytes / total_bytes * 100 if total_bytes else 100
-                    print(
-                        f"  [{progress:.1f}%] {len(key_map)}/{len(salt_to_dbs)} salts, "
-                        f"{all_hex_matches} hex patterns, {elapsed:.1f}s",
-                        flush=True,
+        for pid, mem_kb in pids:
+            h = kernel32.OpenProcess(0x0010 | 0x0400, False, pid)
+            if not h:
+                print(f"[WARN] 无法打开进程 PID={pid}")
+                continue
+
+            try:
+                regions = enum_regions(h)
+                total_bytes = sum(s for _, s in regions)
+                total_mb = total_bytes / 1024 / 1024
+                print(f"\n[*] 扫描 PID={pid} ({total_mb:.0f}MB, {len(regions)} regions)")
+
+                scanned_bytes = 0
+                for reg_idx, (base, size) in enumerate(regions):
+                    data = read_mem(h, base, size)
+                    scanned_bytes += size
+                    if not data:
+                        continue
+
+                    all_hex_matches += scan_memory_for_keys(
+                        data, hex_re, db_files, salt_to_dbs,
+                        key_map, remaining_salts, base, pid,
                     )
-        finally:
-            kernel32.CloseHandle(h)
 
-        if not remaining_salts:
-            print(f"\n[+] 所有密钥已找到")
-            break
+                    if (reg_idx + 1) % 200 == 0:
+                        elapsed = time.time() - t0
+                        progress = scanned_bytes / total_bytes * 100 if total_bytes else 100
+                        print(
+                            f"  [{progress:.1f}%] {len(key_map)}/{len(salt_to_dbs)} salts, "
+                            f"{all_hex_matches} hex patterns, {elapsed:.1f}s",
+                            flush=True,
+                        )
+            finally:
+                kernel32.CloseHandle(h)
+
+            if not remaining_salts:
+                print(f"\n[+] 所有密钥已找到")
+                break
 
     elapsed = time.time() - t0
-    print(f"\n扫描完成: {elapsed:.1f}s, {len(pids)} 进程, {all_hex_matches} hex模式")
+    print(f"\n处理完成: {elapsed:.1f}s, {len(pids)} 进程, {all_hex_matches} hex模式")
 
     cross_verify_keys(db_files, salt_to_dbs, key_map)
 
@@ -305,7 +429,12 @@ def main():
             print(f"  MISSING: {rel} (salt={salt_hex})")
 
     if not result:
-        print("\n[!] 未提取到任何密钥")
+        print("\n[!] 未提取到任何密钥。")
+        print("[提示] 若本机 PC 微信已升级至 4.1.12+ / 4.2.x，腾讯已移除进程内存中的明文 x'...' 密钥字符串。")
+        print("       可选方案：")
+        print("       1) 若保留升级前提取的 all_keys.json，请将其放回 third_party/wechat-cli/python/all_keys.json（现有库仍可只读解密）；")
+        print("       2) 若已知账号 64 位主密钥，可通过 --passphrase <64位hex> 或 WECHAT_DB_PASSPHRASE 环境变量直接派生全部库密钥；")
+        print("       3) 零解密场景下可直接使用桌面端的「粘贴/文件导入提纯」功能，或接入 QQ / 企业微信只读路线。")
         sys.exit(1)
 
     result["_db_dir"] = db_dir

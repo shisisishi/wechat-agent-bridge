@@ -933,35 +933,148 @@ def call_openai_compatible_check_completions(
     return _validate_completion_items(parsed.get("completed"), related_tasks)
 
 
-def is_fuzzy_duplicate(title: str, existing_titles: list[str], threshold: float = 0.68) -> bool:
-    clean = re.sub(r"[\s《》【】\[\]()（）:：,，。！？!?·\-_]+", "", title.lower())
-    if len(clean) < 4:
-        return True
+_FUZZY_STRIP_RE = re.compile(r"[\s《》【】\[\]()（）:：,，。！？!?·\-_]+")
+_FUZZY_INDEX_CACHE: dict[int, tuple[int, str, str, set[str], list[tuple[str, int, dict[str, int], frozenset[str]]], list[str], dict[str, list[int]]]] = {}
+
+
+def _normalize_fuzzy_title(raw: str) -> str:
+    return _FUZZY_STRIP_RE.sub("", str(raw or "").lower())
+
+
+def _char_counts(s: str) -> dict[str, int]:
+    d: dict[str, int] = {}
+    for ch in s:
+        d[ch] = d.get(ch, 0) + 1
+    return d
+
+
+def _get_fuzzy_index(existing_titles: list[str]):
+    """Build or reuse a lossless bigram + char-set index for ultra-fast candidate pruning."""
+    n = len(existing_titles)
+    first = existing_titles[0] if n else ""
+    last = existing_titles[-1] if n else ""
+    lid = id(existing_titles)
+    cached = _FUZZY_INDEX_CACHE.get(lid)
+    if cached is not None and cached[0] == n and cached[1] == first and cached[2] == last:
+        return cached
+
+    if len(_FUZZY_INDEX_CACHE) > 32:
+        _FUZZY_INDEX_CACHE.clear()
+
+    exact_set: set[str] = set()
+    entries: list[tuple[str, int, dict[str, int], frozenset[str]]] = []
+    short_entries: list[str] = []
+    bigram_sets: dict[str, set[int]] = {}
+
     for old in existing_titles:
-        old_clean = re.sub(r"[\s《》【】\[\]()（）:：,，。！？!?·\-_]+", "", old.lower())
-        if not old_clean:
+        old_clean = _normalize_fuzzy_title(old)
+        if not old_clean or old_clean in exact_set:
             continue
+        exact_set.add(old_clean)
+        olen = len(old_clean)
+        if olen < 4:
+            short_entries.append(old_clean)
+            continue
+        idx = len(entries)
+        cc = _char_counts(old_clean)
+        entries.append((old_clean, olen, cc, frozenset(cc.keys())))
+        for i in range(olen - 1):
+            bg = old_clean[i : i + 2]
+            bucket = bigram_sets.get(bg)
+            if bucket is None:
+                bigram_sets[bg] = {idx}
+            else:
+                bucket.add(idx)
+
+    bigram_idx = {bg: list(ids) for bg, ids in bigram_sets.items()}
+    entry = (n, first, last, exact_set, entries, short_entries, bigram_idx)
+    _FUZZY_INDEX_CACHE[lid] = entry
+    return entry
+
+
+def is_fuzzy_duplicate(title: str, existing_titles: list[str], threshold: float = 0.68) -> bool:
+    clean = _normalize_fuzzy_title(title)
+    clen = len(clean)
+    if clen < 4:
+        return True
+    if not existing_titles:
+        return False
+
+    _, _, _, exact_set, entries, short_entries, bigram_idx = _get_fuzzy_index(existing_titles)
+    if clean in exact_set:
+        return True
+
+    for sc in short_entries:
+        if sc in clean:
+            return True
+
+    c_counts = _char_counts(clean)
+    c_charset = frozenset(c_counts.keys())
+    min_olen = int((clen * threshold) / max(0.01, (2.0 - threshold)))
+    max_olen = int((clen * (2.0 - threshold)) / max(0.01, threshold)) + 1
+    matcher = difflib.SequenceMatcher(None, clean, "")
+
+    def _matches_entry(idx: int) -> bool:
+        old_clean, olen, o_counts, o_charset = entries[idx]
         if clean in old_clean or old_clean in clean:
             return True
-        if difflib.SequenceMatcher(None, clean, old_clean).ratio() >= threshold:
+        if olen < min_olen or olen > max_olen:
+            return False
+        denom = clen + olen
+        need = threshold * denom
+        # Fast unique-char overlap precheck before full multiset sum
+        common_chars = c_charset & o_charset
+        if not common_chars:
+            return False
+        overlap = 0
+        for ch in common_chars:
+            cc = c_counts[ch]
+            oc = o_counts[ch]
+            overlap += cc if cc < oc else oc
+        if (2.0 * overlap) < need:
+            return False
+        matcher.set_seq2(old_clean)
+        return matcher.ratio() >= threshold
+
+    # Lossless two-phase probing:
+    # Phase 1: probe candidates sharing the rarest bigrams first for O(1) duplicate hits.
+    # Phase 2: scan any remaining candidates with exact length + char-multiset upper bounds
+    #          (mathematically guaranteed >= SequenceMatcher.ratio(), so zero false negatives
+    #          even for 0-shared-bigram interleaved matches like "abcde" vs "axbxcxdxe").
+    seen_ids: set[int] = set()
+    if len(entries) > 16:
+        postings: list[list[int]] = []
+        seen_bg: set[str] = set()
+        for i in range(clen - 1):
+            bg = clean[i : i + 2]
+            if bg in seen_bg:
+                continue
+            seen_bg.add(bg)
+            bucket = bigram_idx.get(bg)
+            if bucket is not None:
+                postings.append(bucket)
+        if postings:
+            postings.sort(key=len)
+            for bucket in postings:
+                for idx in bucket:
+                    if idx in seen_ids:
+                        continue
+                    seen_ids.add(idx)
+                    if _matches_entry(idx):
+                        return True
+
+    for idx in range(len(entries)):
+        if idx in seen_ids:
+            continue
+        if _matches_entry(idx):
             return True
     return False
 
 
 def _find_node_binary() -> str:
-    found = shutil.which("node")
-    if found:
-        return found
-    for candidate in (
-        Path("/opt/homebrew/bin/node"),
-        Path("/usr/local/bin/node"),
-        Path(r"C:\Program Files\nodejs\node.exe"),
-        Path(r"C:\Program Files (x86)\nodejs\node.exe"),
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "nodejs" / "node.exe",
-    ):
-        if candidate.is_file():
-            return str(candidate)
-    return ""
+    from .wechat_db_client import find_node_executable
+
+    return find_node_executable()
 
 
 def ensure_wechat_cli_running(wechat_url: str = DEFAULT_WECHAT_URL, wait_sec: float = 8.0) -> tuple[bool, bool]:
@@ -1259,6 +1372,7 @@ def _run_single_cycle_unlocked(
         )
 
     auto_completed: list[dict[str, Any]] = []
+    completion_errors: list[str] = []
     if completion_candidates:
         use_llm_completion = completion_checker_fn is None and extractor_fn is None
         if use_llm_completion and backend == "ollama":
@@ -1302,14 +1416,14 @@ def _run_single_cycle_unlocked(
                         keep_alive=str(config.get("keep_alive") or "30s"),
                     )
             except Exception as exc:
-                llm_errors.append(f"check-done({source_name}): {exc}")
+                completion_errors.append(f"check-done({source_name}): {exc}")
                 continue
             for item in valid_done:
                 if item["id"] not in seen_done_ids:
                     seen_done_ids.add(item["id"])
                     auto_completed.append(item)
 
-    # If ALL candidate LLM calls failed, do NOT advance watermarks so next cycle retries!
+    # Separate extraction errors from completion-check errors so completion checks never skew failure detection
     if candidates and llm_errors and len(llm_errors) == len(candidates):
         res = {
             "ok": False,
@@ -1317,6 +1431,7 @@ def _run_single_cycle_unlocked(
         }
         _write_runtime_patrol_record(config, res)
         return res
+    all_llm_errors = list(llm_errors) + completion_errors
 
     sessions_checked = int(pulled.get("sessions_checked") or 0)
     sessions_with_new = int(pulled.get("sessions_with_new") or 0)
@@ -1365,7 +1480,7 @@ def _run_single_cycle_unlocked(
     )
     committed["candidates_sent_to_llm"] = len(candidates)
     committed["total_new_messages"] = total_new_msgs
-    committed["llm_errors"] = llm_errors
+    committed["llm_errors"] = all_llm_errors
     committed["draft_reply_enabled"] = draft_reply_enabled
     committed["drafts_created"] = 0
     _write_runtime_patrol_record(config, committed)

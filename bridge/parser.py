@@ -256,8 +256,33 @@ def _extract_wechat_zip(
     inferred_title = zip_path.stem
 
     extract_root.mkdir(parents=True, exist_ok=True)
+    resolved_root = extract_root.resolve()
+    max_entries = 2000
+    max_cd_bytes = 16 * 1024 * 1024  # 16 MiB cap on central directory before parsing
+    max_total_bytes = 256 * 1024 * 1024  # 256 MiB safety cap against zip bombs
+
+    # Pre-check archive size and EOCD central-directory bounds BEFORE ZipFile parses metadata into RAM
+    zip_size = zip_path.stat().st_size
+    if zip_size > max_total_bytes:
+        return texts, attachments, inferred_title
+    with open(zip_path, "rb") as raw_fh:
+        tail_len = min(zip_size, 65557)
+        raw_fh.seek(zip_size - tail_len)
+        tail = raw_fh.read(tail_len)
+        eocd_pos = tail.rfind(b"PK\x05\x06")
+        if eocd_pos >= 0 and eocd_pos + 22 <= len(tail):
+            eocd_entries = int.from_bytes(tail[eocd_pos + 10 : eocd_pos + 12], "little")
+            eocd_cd_size = int.from_bytes(tail[eocd_pos + 12 : eocd_pos + 16], "little")
+            if eocd_entries != 0xFFFF and eocd_entries > max_entries:
+                return texts, attachments, inferred_title
+            if eocd_cd_size != 0xFFFFFFFF and eocd_cd_size > max_cd_bytes:
+                return texts, attachments, inferred_title
+
+    total_extracted = 0
     with zipfile.ZipFile(zip_path, "r") as zf:
-        for info in zf.infolist():
+        for idx, info in enumerate(zf.infolist()):
+            if idx >= max_entries:
+                break
             if info.is_dir():
                 continue
             decoded_name = _fix_zip_filename(info)
@@ -265,14 +290,36 @@ def _extract_wechat_zip(
             if not rel_parts:
                 continue
             safe_rel = Path(*[_safe_filename(p) for p in rel_parts])
-            dest = extract_root / safe_rel
-            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest = (extract_root / safe_rel).resolve()
 
-            # Avoid zip-slip by ensuring dest stays under extract_root
-            if not str(dest.resolve()).startswith(str(extract_root.resolve())):
+            # Strict path-level zip-slip protection (avoids prefix confusion like /root2)
+            try:
+                if not dest.is_relative_to(resolved_root):
+                    continue
+            except AttributeError:
+                if resolved_root not in dest.parents and dest != resolved_root:
+                    continue
+
+            if info.file_size > max_total_bytes or total_extracted + max(0, info.file_size) > max_total_bytes:
                 continue
 
-            data = zf.read(info)
+            # Stream-read in chunks so lying compressed headers (zip bombs) cannot exhaust RAM
+            chunks: list[bytes] = []
+            exceeded = False
+            with zf.open(info, "r") as member_fh:
+                while True:
+                    chunk = member_fh.read(65536)
+                    if not chunk:
+                        break
+                    total_extracted += len(chunk)
+                    if total_extracted > max_total_bytes:
+                        exceeded = True
+                        break
+                    chunks.append(chunk)
+            if exceeded:
+                break
+            data = b"".join(chunks)
+            dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
 
             ext = dest.suffix.lower()

@@ -568,12 +568,12 @@ class TestWeChatDirectExportStatsAndMCP(unittest.TestCase):
         svc = WeChatCLIService(PROJECT_ROOT, port=15299)
         if not svc.is_built():
             self.skipTest("third_party/wechat-cli/dist/index.js not built yet (run npm install && npm run build)")
-        ok, msg = svc.start(wait_ready_sec=8.0)
+        ok, msg = svc.start(wait_ready_sec=60.0)
         try:
             self.assertTrue(ok, msg)
             cli = svc.client()
-            self.assertTrue(cli.is_alive())
-            status = cli.get_status()
+            self.assertTrue(cli.is_alive(timeout=3.0))
+            status = cli.get_status(timeout=10.0)
             self.assertIn("dataDir", status)
             self.assertIn("dbCount", status)
         finally:

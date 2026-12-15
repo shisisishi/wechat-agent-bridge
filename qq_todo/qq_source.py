@@ -32,6 +32,7 @@ class QQSourceManager:
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         self.config = config if isinstance(config, dict) else load_config()
+        self._local_reader: Any | None = None
 
     @property
     def mode(self) -> str:
@@ -41,7 +42,9 @@ class QQSourceManager:
     def _make_local_reader(self):
         from .qq_local_db import QQLocalDBReader
 
-        return QQLocalDBReader(self.config.get("local_db") or {})
+        if self._local_reader is None:
+            self._local_reader = QQLocalDBReader(self.config.get("local_db") or {})
+        return self._local_reader
 
     def _make_onebot_client(self):
         from .qq_onebot_client import QQOneBotClient
@@ -124,31 +127,44 @@ class QQSourceManager:
             client = self._make_onebot_client()
             per_group = int((self.config.get("onebot") or {}).get("messages_per_group") or 40)
             msgs = _filter_groups(
-                client.fetch_recent_messages(since_ts=since_ts, limit_per_group=per_group)
+                client.fetch_recent_messages(
+                    since_ts=since_ts,
+                    limit_per_group=per_group,
+                    group_whitelist=whitelist,
+                    group_blacklist=blacklist,
+                )
             )
-            return msgs[:limit], {"source_mode": "qq_onebot", "raw_count": len(msgs), "ok": True}
+            return msgs[:limit], {
+                "source_mode": "qq_onebot",
+                "raw_count": len(msgs),
+                "ok": True,
+                "failed_groups": sorted(getattr(client, "last_failed_groups", set())),
+                "fetch_errors": list(getattr(client, "last_fetch_errors", [])),
+            }
 
-        # auto mode: try local_db first, fall back to onebot
+        # auto mode: directly fetch from cached local_db reader (avoids double decrypt/copy!)
         local_err = ""
         try:
             reader = self._make_local_reader()
-            probe = reader.test_connection()
-            if probe.get("ok"):
-                msgs = _filter_groups(reader.fetch_recent_messages(since_ts=since_ts, limit=limit))
-                return msgs, {
-                    "source_mode": "qq_local_db",
-                    "resolved_from": "auto",
-                    "raw_count": len(msgs),
-                    "ok": True,
-                }
-            local_err = str(probe.get("message") or "")
+            msgs = _filter_groups(reader.fetch_recent_messages(since_ts=since_ts, limit=limit))
+            return msgs, {
+                "source_mode": "qq_local_db",
+                "resolved_from": "auto",
+                "raw_count": len(msgs),
+                "ok": True,
+            }
         except Exception as exc:
             local_err = str(exc)
 
         client = self._make_onebot_client()
         per_group = int((self.config.get("onebot") or {}).get("messages_per_group") or 40)
         msgs = _filter_groups(
-            client.fetch_recent_messages(since_ts=since_ts, limit_per_group=per_group)
+            client.fetch_recent_messages(
+                since_ts=since_ts,
+                limit_per_group=per_group,
+                group_whitelist=whitelist,
+                group_blacklist=blacklist,
+            )
         )
         return msgs[:limit], {
             "source_mode": "qq_onebot",
@@ -156,4 +172,6 @@ class QQSourceManager:
             "fallback_reason": local_err,
             "raw_count": len(msgs),
             "ok": True,
+            "failed_groups": sorted(getattr(client, "last_failed_groups", set())),
+            "fetch_errors": list(getattr(client, "last_fetch_errors", [])),
         }

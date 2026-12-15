@@ -21,6 +21,9 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+# Remember endpoints/models that reject OpenAI `response_format: json_object` so we never waste an extra 400 roundtrip
+_NO_JSON_MODE_ENDPOINTS: dict[tuple[str, str], bool] = {}
+
 LLM_PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
     "ollama": {
         "label": "本地部署 · Ollama（完全离线免费）",
@@ -561,35 +564,61 @@ def chat_json_completion(
         ],
     }
     opener = _opener_for_url(chat_url)
+    cap_key = (chat_url, model)
+    no_json_mode = _NO_JSON_MODE_ENDPOINTS.get(cap_key, False)
 
     def _post(body_obj: dict[str, Any]) -> dict[str, Any]:
-        req = urllib.request.Request(
-            chat_url,
-            data=json.dumps(body_obj, ensure_ascii=False).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        with opener.open(req, timeout=timeout_sec) as resp:
-            return json.loads(resp.read().decode("utf-8", errors="replace"))
+        raw_body = json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            req = urllib.request.Request(
+                chat_url,
+                data=raw_body,
+                headers=headers,
+                method="POST",
+            )
+            try:
+                with opener.open(req, timeout=timeout_sec) as resp:
+                    return json.loads(resp.read().decode("utf-8", errors="replace"))
+            except urllib.error.HTTPError as exc:
+                code = int(getattr(exc, "code", 0) or 0)
+                if attempt == 0 and code in (429, 502, 503, 504):
+                    last_exc = exc
+                    time.sleep(0.4)
+                    continue
+                raise
+            except Exception as exc:
+                last_exc = exc
+                raise
+        raise last_exc  # pragma: no cover
 
-    payload_with_json = dict(base_payload)
-    payload_with_json["response_format"] = {"type": "json_object"}
-    try:
-        data = _post(payload_with_json)
-    except urllib.error.HTTPError as exc:
-        code = int(getattr(exc, "code", 0) or 0)
-        err_body = _read_http_error_body(exc).lower()
-        should_retry_plain = code in (400, 422) or any(
-            tok in err_body for tok in ("response_format", "json_object", "not supported", "unsupported")
-        )
-        if not should_retry_plain:
-            raise RuntimeError(_format_connection_error(exc, api_key=api_key, backend=backend)) from exc
+    if no_json_mode:
         try:
             data = _post(base_payload)
-        except Exception as retry_exc:
-            raise RuntimeError(_format_connection_error(retry_exc, api_key=api_key, backend=backend)) from retry_exc
-    except Exception as exc:
-        raise RuntimeError(_format_connection_error(exc, api_key=api_key, backend=backend)) from exc
+        except Exception as exc:
+            raise RuntimeError(_format_connection_error(exc, api_key=api_key, backend=backend)) from exc
+    else:
+        payload_with_json = dict(base_payload)
+        payload_with_json["response_format"] = {"type": "json_object"}
+        try:
+            data = _post(payload_with_json)
+        except urllib.error.HTTPError as exc:
+            code = int(getattr(exc, "code", 0) or 0)
+            err_body = _read_http_error_body(exc).lower()
+            capability_hint = any(
+                tok in err_body for tok in ("response_format", "json_object", "not supported", "unsupported", "schema")
+            )
+            should_retry_plain = code in (400, 422) or capability_hint
+            if not should_retry_plain:
+                raise RuntimeError(_format_connection_error(exc, api_key=api_key, backend=backend)) from exc
+            try:
+                data = _post(base_payload)
+            except Exception as retry_exc:
+                raise RuntimeError(_format_connection_error(retry_exc, api_key=api_key, backend=backend)) from retry_exc
+            if capability_hint or code in (400, 422):
+                _NO_JSON_MODE_ENDPOINTS[cap_key] = True
+        except Exception as exc:
+            raise RuntimeError(_format_connection_error(exc, api_key=api_key, backend=backend)) from exc
 
     choices = data.get("choices") or []
     message = (choices[0].get("message") if choices and isinstance(choices[0], dict) else {}) or {}

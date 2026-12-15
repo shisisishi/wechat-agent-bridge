@@ -16,6 +16,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from .qq_source import QQMessage
@@ -236,10 +237,15 @@ class QQOneBotClient:
         self,
         since_ts: int,
         limit_per_group: int | None = None,
+        *,
+        group_whitelist: set[str] | None = None,
+        group_blacklist: set[str] | None = None,
     ) -> list[QQMessage]:
-        """Pull recent group messages (and optionally private messages) since `since_ts`."""
+        """Pull recent group messages (and optionally private messages) since `since_ts` concurrently."""
         since_val = int(since_ts or 0)
         per_group = int(limit_per_group or self.messages_per_group)
+        wl = {str(x).strip() for x in (group_whitelist or set()) if str(x).strip()}
+        bl = {str(x).strip() for x in (group_blacklist or set()) if str(x).strip()}
 
         self_uid = ""
         try:
@@ -248,20 +254,31 @@ class QQOneBotClient:
         except Exception:
             pass
 
-        groups = self.list_groups()[: self.max_groups]
+        raw_groups = self.list_groups()
+        filtered_groups: list[dict[str, Any]] = []
+        for grp in raw_groups:
+            keys = {str(grp["group_id"]).strip(), str(grp["group_name"]).strip()}
+            if wl and not (keys & wl):
+                continue
+            if bl and (keys & bl):
+                continue
+            filtered_groups.append(grp)
+        groups = filtered_groups[: self.max_groups]
+        self.last_failed_groups: set[str] = set()
+        self.last_fetch_errors: list[str] = []
         messages: list[QQMessage] = []
 
-        for grp in groups:
+        def _fetch_group(grp: dict[str, Any]) -> tuple[str, list[QQMessage], str]:
             gid = grp["group_id"]
             gname = grp["group_name"]
+            out: list[QQMessage] = []
             try:
                 hist = self._call_readonly(
                     "/get_group_msg_history",
                     {"group_id": int(gid) if gid.isdigit() else gid, "count": per_group},
                 )
-            except Exception:
-                continue
-
+            except Exception as exc:
+                return gid, out, f"{gname}({gid}): {exc}"
             raw_msgs = hist.get("messages") if isinstance(hist, dict) else (hist if isinstance(hist, list) else [])
             for item in raw_msgs or []:
                 if not isinstance(item, dict):
@@ -284,7 +301,7 @@ class QQOneBotClient:
                     or "群成员"
                 )
                 msg_id = str(item.get("message_id") or item.get("message_seq") or f"{gid}_{ts}")
-                messages.append(
+                out.append(
                     QQMessage(
                         msg_id=f"ob_g_{msg_id}",
                         source_mode="qq_onebot",
@@ -298,6 +315,29 @@ class QQOneBotClient:
                         is_self=bool(self_uid and sender_id == self_uid),
                     )
                 )
+            return gid, out, ""
+
+        if len(groups) <= 1:
+            for grp in groups:
+                gid, chunk, err = _fetch_group(grp)
+                if err:
+                    self.last_failed_groups.add(gid)
+                    self.last_fetch_errors.append(err)
+                messages.extend(chunk)
+        else:
+            with ThreadPoolExecutor(max_workers=min(6, len(groups))) as pool:
+                futs = {pool.submit(_fetch_group, grp): grp["group_id"] for grp in groups}
+                for fut in as_completed(futs):
+                    gid = futs[fut]
+                    try:
+                        rgid, chunk, err = fut.result()
+                        if err:
+                            self.last_failed_groups.add(rgid)
+                            self.last_fetch_errors.append(err)
+                        messages.extend(chunk)
+                    except Exception as exc:
+                        self.last_failed_groups.add(gid)
+                        self.last_fetch_errors.append(f"{gid}: {exc}")
 
         if self.include_private_chats:
             try:

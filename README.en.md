@@ -1,28 +1,30 @@
 <div align="center">
 
-# 🟩🐧🏢 WeChat + QQ + WeCom Agent Bridge v3.1 — 3-in-1 Local AI To-Do Studio
+# 🟩🐧🏢 WeChat + QQ + WeCom Agent Bridge v3.2 — 3-in-1 Local AI To-Do Studio
 
 **Never miss a deadline buried in WeChat, QQ, or WeCom (Enterprise WeChat) groups again.**
-100% open-source, local-first Windows **WeChat + QQ + WeCom 3-in-1** to-do desktop studio & AI bridge
+Local-first, strictly read-only, MIT open-source **WeChat + QQ + WeCom 3-in-1** high-speed to-do desktop studio & AI bridge (Windows 10/11 + macOS)
 
 <p>
-  <a href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.1.1"><img src="https://img.shields.io/badge/release-v3.1.1-10b981?style=flat-square" alt="Release v3.1.1" /></a>
+  <a href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.2.0"><img src="https://img.shields.io/badge/release-v3.2.0-10b981?style=flat-square" alt="Release v3.2.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-38bdf8?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20macOS%20(Apple%20Silicon)-0078d4?style=flat-square" alt="Windows 10/11 & macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/Mode-Hybrid%20%7C%20WeChat%20%7C%20QQ%20%7C%20WeCom-2563eb?style=flat-square" alt="3-in-1 Hybrid WeChat QQ WeCom" />
-  <img src="https://img.shields.io/badge/UI-PySide6%20%C2%B7%206%20Skins-8b5cf6?style=flat-square" alt="PySide6 6 Skins" />
+  <img src="https://img.shields.io/badge/UI-PySide6%20%C2%B7%206%20Skins%20%C2%B7%20Ctrl%2BK-8b5cf6?style=flat-square" alt="PySide6 6 Skins Ctrl+K" />
   <img src="https://img.shields.io/badge/Updater-GitHub%20One--Click-f59e0b?style=flat-square" alt="GitHub Auto Updater" />
 </p>
 
-[📖 **Manual Setup Guide**](docs/MANUAL_SETUP_GUIDE.en.md) · [🤖 **Cross-PC AI Agent Prompts**](docs/AGENT_DEPLOY_PROMPTS.en.md) · [🐧 **QQ Community Group**](#-qq-community-group) · [🎬 **Watch Promo Video**](https://shisisishi.github.io/wechat-agent-bridge/) · [✨ Highlights](#-highlights) · [🔄 One-Click Updater](#-built-in-github-update-checker--safe-updater) · [🛠️ DIY Map](#-modular-diy-guide) · [中文文档](README.md)
+[📖 **Manual Setup Guide**](docs/MANUAL_SETUP_GUIDE.en.md) · [🤖 **Cross-PC AI Agent Prompts**](docs/AGENT_DEPLOY_PROMPTS.en.md) · [🐧 **QQ Community Group**](#-qq-community-group) · [🎬 **Watch Promo Video**](https://shisisishi.github.io/wechat-agent-bridge/) · [⚡ v3.2 Highlights](#-highlights) · [🔄 One-Click Updater](#-built-in-github-update-checker--safe-updater) · [🛠️ DIY Map](#-modular-diy-guide) · [中文文档](README.md)
 
 </div>
 
 ---
 
-> 👋 **Welcome to v3.1 — WeChat + QQ + WeCom 3-in-1!**
-> Whether you're juggling dozens of WeChat and QQ campus/class groups or drowning in Enterprise WeChat (WeCom) project channels during work and internships, important deadlines get buried under "+1 / Received" replies fast. Built to stay **100% local, strictly read-only, and MIT open-source**, **v3.1** unifies **WeChat + QQ + WeCom** inside one repository — with 4 launch modes, **6 synchronized themes** (including the new **WeCom Indigo**), an always-on-top floating mini-widget, and a **built-in GitHub one-click safe updater**.
+> 👋 **Welcome to v3.2 — High-Speed Engine & Keyboard-First Desktop Studio!**
+> Whether you're juggling dozens of WeChat and QQ campus/class groups or drowning in Enterprise WeChat (WeCom) project channels during work and internships, important deadlines get buried under "+1 / Received" replies fast. Built to stay **local-first, strictly read-only, and MIT open-source**, **v3.2** accelerates core storage, SQLCipher 4 snapshot caching, parallel 3-source sync, and diffed Qt rendering by **30×–1,000×+**, and adds a **`Ctrl+K` Command Palette, Smart Time Buckets, inline task editing, `Ctrl+Z` Undo, Batch Complete**, and a **3-platform Mobile PWA with SSE live push & ETag 304 caching**.
+>
+> **Data Flow Transparency**: All chat databases and to-do data stay local on your machine. In **local Ollama / LM Studio** mode, inference runs 100% offline on `127.0.0.1`; when you opt into a **cloud LLM API** (such as DeepSeek or OpenAI-compatible endpoints), only filtered incremental message snippets and existing task titles are sent to the API you configure. The optional Mobile PWA (`5201`) serves only the to-do table and never exposes chat databases.
 
 ---
 
@@ -66,15 +68,18 @@ https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
 
 ## ✨ Highlights
 
-| Area | Pain Point Solved | How v3.1 Solves It |
+| Area | Pain Point Solved | How v3.2 Solves It |
 | :--- | :--- | :--- |
+| ⚡ **v3.2 High-Speed Engine** `New in v3.2` | Sluggish list redraws, repeated SQLCipher decryption, sequential multi-source sync | **Persistent SQLite WAL pool + atomic batch transactions**, **SQLCipher 4 KDF & snapshot cache**, **3-source parallel sync + bounded concurrent LLM calls**, and **diffed Qt card pool + O(1) snapshot reuse** (measured **30×–1,000×+** gains) |
+| ⌨️ **Keyboard-First Productivity** `New in v3.2` | Slow triage, editing deadlines, or recovering accidental deletes | **`Ctrl+K` Command Palette**, **Smart Time Buckets (`Due Today` / `Early Warning` / `Overdue` / `Undated`)**, **inline card edit (`✎` or double-click)**, **`Ctrl+Z` Undo banner**, **Batch Complete**, and full shortcuts (`Ctrl+K/F/N/Z`, `F5`, `Ctrl+1..6`) |
+| 📱 **3-Platform Mobile PWA** `Upgraded in v3.2` | Flat mobile list and redundant polling traffic | Isolated port-`5201` PWA with **WeChat / QQ / WeCom / Manual filters**, live search, lead-time badges, optimistic toggle/delete with Undo toast, **ETag/304 + Gzip**, and **SSE `/api/events` real-time push** |
 | 🧩 **3-in-1 · 4 Launch Modes** | Juggling campus WeChat/QQ plus workplace WeCom groups | Switch freely across **3-in-1 Hybrid (default)**, **WeChat-Only**, **QQ-Only**, and **WeCom-Only** (`--app hybrid\|wechat\|qq\|wecom` or double-click the matching `.bat`) |
-| 🏢 **3 Compliant WeCom Pathways** `New in v3.1` | Admins want real-time sync; interns/employees lack admin rights | **Path A**: Official `WXBizMsgCrypt` callback + JSON Webhook read-only gateway (`127.0.0.1:18796`)<br>**Path B**: Local `WXWork` discovery & `wecom_drop/` export folder reader<br>**Path C**: Zero-admin clipboard paste extraction + optional read-only UIA snapshot |
-| 🔒 **100% Read-Only · Zero Send APIs** | Account ban risks, cloud privacy leaks, or C-compiler headaches | **WeChat 4.x local decoder** + **pure-Python SQLCipher 4 QQ reader / read-only OneBot 11** + **compliant WeCom pathways** — zero third-party logins, zero DLL injection |
+| 🏢 **3 Compliant WeCom Pathways** | Admins want real-time sync; interns/employees lack admin rights | **Path A**: Official `WXBizMsgCrypt` callback + JSON Webhook read-only gateway (`127.0.0.1:18796`)<br>**Path B**: Local `WXWork` discovery & `wecom_drop/` export folder reader<br>**Path C**: Zero-admin clipboard paste extraction + optional read-only UIA snapshot |
+| 🔒 **Strictly Read-Only · WeChat 4.2.x Ready** | Account ban risks, multi-account mis-detection, or 4.2.x version drift | Reads actual `Weixin.exe` PE version & selects the active account by live `.db`/`.db-wal` activity; reuses verified `all_keys.json` or derives keys from a user-supplied 64-hex master passphrase (`--passphrase`) for WeChat 4.1.12+/4.2.x — alongside pure-Python SQLCipher 4 QQ, compliant WeCom, and zero-decrypt paste/file import |
 | 🔄 **GitHub Safe One-Click Updater** | Manual re-downloads or risking `.env` / DB overwrites | Silent startup version check, in-app update button, CLI `--check-update` / `--update`, and `检查更新并一键更新.bat` — works for both **Git clones** and **Release ZIPs** |
-| 🤖 **Multi-LLM Engine** | Long group threads; need offline privacy or ultrabook speed | Switch seamlessly between local **Ollama / LM Studio / vLLM** (30s auto VRAM release) and **DeepSeek / OpenAI-compatible APIs** |
-| 🎨 **6 Synchronized Skins & 3 Views** | Visual fatigue and switching windows constantly | **Obsidian Jade / Porcelain Mist / Aurora Cyber / Warm Paper / QQ Midnight / WeCom Indigo (`企微靛蓝`)** synced across Desktop Studio, Floating Mini-Widget, and Edge Pill with `All / WeChat / QQ / WeCom` filters |
-| ⏰ **Smart Lead-Time & DIY** | Spotting deadlines on the due date is too late | Auto-pins competitions/projects/reports **7 days early** and exams/reviews **3 days early**; ships with **14 native WeChat MCP tools** & isolated port-`5201` **HTTPS mobile PWA sync** |
+| 🤖 **Multi-LLM Engine** | Long group threads; need offline privacy or ultrabook speed | Switch seamlessly between local **Ollama / LM Studio / vLLM** (30s auto VRAM release) and **DeepSeek / OpenAI-compatible APIs** (with transient 429/5xx retry & JSON-mode fallback caching) |
+| 🎨 **6 Synchronized Skins & 3 Views** | Visual fatigue and switching windows constantly | **Obsidian Jade / Porcelain Mist / Aurora Cyber / Warm Paper / QQ Midnight / WeCom Indigo (`企微靛蓝`)** synced across Desktop Studio, Floating Mini-Widget, and Edge Pill with `All / WeChat / QQ / WeCom / Manual` filters |
+| ⏰ **Smart Lead-Time & DIY** | Spotting deadlines on the due date is too late | Auto-pins competitions/projects/reports **7 days early** and exams/reviews **3 days early**; ships with **14 native WeChat MCP tools** |
 
 ---
 
@@ -162,7 +167,7 @@ cd third_party\wechat-cli
 npm install && npm run build
 cd ..\..
 
-# 3. Launch v3.1 3-in-1 Hybrid Studio + Floating Widget
+# 3. Launch v3.2 3-in-1 Hybrid Studio + Floating Widget
 python run.py --app hybrid --mode both
 ```
 

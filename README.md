@@ -1,28 +1,28 @@
 <div align="center">
 
-# 🟩🐧🏢 WeChat + QQ + WeCom Agent Bridge v3.1 — 微信 + QQ + 企业微信三端融合待办助手
+# 🟩🐧🏢 WeChat + QQ + WeCom Agent Bridge v3.2 — 微信 + QQ + 企业微信三端融合待办助手
 
 **微信群、QQ 群、企业微信群再多，也不怕漏事。**
-100% 本地开源的 Windows **微信 + QQ + 企业微信三端融合**实时待办工作台与 AI 桥接工具
+本地优先、严格只读、MIT 开源的 **微信 + QQ + 企业微信三端融合**极速待办工作台与 AI 桥接工具（Windows 10/11 + macOS）
 
 <p>
-  <a href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.1.1"><img src="https://img.shields.io/badge/release-v3.1.1-10b981?style=flat-square" alt="Release v3.1.1" /></a>
+  <a href="https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.2.0"><img src="https://img.shields.io/badge/release-v3.2.0-10b981?style=flat-square" alt="Release v3.2.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-38bdf8?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20macOS%20(Apple%20Silicon)-0078d4?style=flat-square" alt="Windows 10/11 & macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/Mode-Hybrid%20%7C%20WeChat%20%7C%20QQ%20%7C%20WeCom-2563eb?style=flat-square" alt="3-in-1 Hybrid WeChat QQ WeCom" />
-  <img src="https://img.shields.io/badge/UI-PySide6%20%C2%B7%206%20Skins-8b5cf6?style=flat-square" alt="PySide6 6 Skins" />
+  <img src="https://img.shields.io/badge/UI-PySide6%20%C2%B7%206%20Skins%20%C2%B7%20Ctrl%2BK-8b5cf6?style=flat-square" alt="PySide6 6 Skins Ctrl+K" />
   <img src="https://img.shields.io/badge/Updater-GitHub%20One--Click-f59e0b?style=flat-square" alt="GitHub Auto Updater" />
 </p>
 
-[📖 **保姆级手动部署指引**](docs/MANUAL_SETUP_GUIDE.md) · [🤖 **换台电脑 AI 一键部署提示词**](docs/AGENT_DEPLOY_PROMPTS.md) · [🐧 **QQ 交流群**](#-qq-交流群) · [🎬 **在线高清宣传视频**](https://shisisishi.github.io/wechat-agent-bridge/) · [✨ v3.1 核心亮点](#-核心亮点) · [🔄 一键安全更新](#-内置-github-一键检测与安全更新) · [🛠️ 自由 DIY](#-模块化自由-diy) · [English](README.en.md)
+[📖 **保姆级手动部署指引**](docs/MANUAL_SETUP_GUIDE.md) · [🤖 **换台电脑 AI 一键部署提示词**](docs/AGENT_DEPLOY_PROMPTS.md) · [🐧 **QQ 交流群**](#-qq-交流群) · [🎬 **在线高清宣传视频**](https://shisisishi.github.io/wechat-agent-bridge/) · [⚡ v3.2 核心升级](#-核心亮点) · [🔄 一键安全更新](#-内置-github-一键检测与安全更新) · [🛠️ 自由 DIY](#-模块化自由-diy) · [English](README.en.md)
 
 </div>
 
 ---
 
-> 👋 **你好，欢迎来到 v3.1 三端融合版！**
-> 无论是大学里的几十个微信课程群、QQ 班群与竞赛通知群，还是实习/职场里天天刷屏的企业微信项目群，重要 DDL 和评审节点总是被「收到」淹没。为了既不把私人和工作聊天上传第三方云端，也不把账号交给高危外挂，这个 **100% 本地开源的 Windows 三端融合待办工作台** 在 **v3.1** 正式打通 **微信 + QQ + 企业微信（WeCom）** 三端只读接入：一仓支持 **三端融合 / 纯微信 / 独立 QQ / 独立企业微信** 四种形态，内置 **6 套同步高定皮肤**（新增「企微靛蓝」）、桌面置顶小浮窗与 **GitHub 一键安全更新**！
+> 👋 **欢迎来到 v3.2 极速引擎与全键盘工作台版！**
+> 无论是大学里的几十个微信课程群、QQ 班群与竞赛通知群，还是实习/职场里高频刷屏的企业微信项目群，重要 DDL 和评审节点总是被「收到」淹没。**v3.2** 在保留**全平台严格只读、零发消息接口**架构的同时，对底层存储、解密缓存、并发同步与 Qt 界面引擎完成深度提速（核心读写、导入、去重与视图刷新提升 **30×–1000×+**），并全新上线 **`Ctrl+K` 命令面板、智能时间分桶、卡片双击/行内编辑、`Ctrl+Z` 撤销条、一键批量完成**，以及支持 **三平台筛选 + SSE 实时推送** 的新版手机端 PWA！
 >
 > 项目全部 MIT 开源，欢迎点个 **Star** 鼓励，也欢迎进群聊配置、提需求或直接 Fork 自由 DIY！
 
@@ -68,15 +68,18 @@ https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
 
 ## ✨ 核心亮点
 
-| 维度 | 解决什么痛点 | v3.1 实现方式 |
+| 维度 | 解决什么痛点 | v3.2 实现方式 |
 | :--- | :--- | :--- |
+| ⚡ **v3.2 极速引擎重构** `v3.2 新增` | 任务增多后刷新卡顿、重复解密慢、多源同步串行等待 | **SQLite WAL 持久连接池 + 原子批量事务**、**SQLCipher 4 KDF 与解密快照缓存**、**三源并行巡检 + 有界并发 LLM 提纯**、**Qt 卡片对象池差异复用 + O(1) 刷新短路**，实测读写/导入/刷新提速 **30×–1000×+** |
+| ⌨️ **全键盘高效工作台** `v3.2 新增` | 找任务、改截止时间、误删撤回和批量清理操作繁琐 | 新增 **`Ctrl+K` 命令面板**、**智能时间分桶（今日到期 / 提前预警 / 已逾期 / 无日期）**、**卡片行内编辑（`✎` / 双击）**、**`Ctrl+Z` 撤销条**、**一键批量完成当前列表** 与完整快捷键（`Ctrl+F/N/K/Z`、`F5`、`Ctrl+1..6`） |
+| 📱 **三端融合手机 PWA** `v3.2 升级` | 手机端只看总表不够方便、频繁轮询费流量 | 隔离端口 `5201` 升级为 **三平台筛选 + 实时搜索 + 预警徽章 + 乐观操作与撤销条**，内置 **ETag/304 + Gzip 压缩 + SSE `/api/events` 实时推送**，待办勾选秒级同步桌面 |
 | 🧩 **三端融合 · 四形态任选** | 校园用微信 + QQ，实习与职场又多了企业微信，多头切换容易漏事 | 一仓全覆盖，自由切换 **`三端融合（默认推荐）`**、**`纯微信`**、**`独立 QQ`**、**`独立企业微信`**（`--app hybrid\|wechat\|qq\|wecom` 或双击对应 `.bat`） |
-| 🏢 **企业微信 3 路线合规只读** `v3.1 新增` | 管理员想实时自动同步，实习生/打工人没管理员权限又怕违规 | **路线 A**：官方 `WXBizMsgCrypt` 加密回调 + JSON Webhook 只读网关（`127.0.0.1:18796`）<br>**路线 B**：本地 `WXWork` 目录 / `wecom_drop/` 导出文件只读解析<br>**路线 C**：零管理员一键粘贴企微群通知提纯 + 可选只读 UIA 快照 |
-| 🔒 **全平台本地只读 · 零发消息** | 怕封号、怕聊天泄露、Windows 装 C 编译器太折腾 | **微信 4.x 本地只读解码** + **QQ 零 C 编译器纯 Python SQLCipher 4 / 只读 OneBot 11** + **企微合规只读三路线**，不登第三方协议、零发消息接口 |
+| 🏢 **企业微信 3 路线合规只读** | 管理员想实时自动同步，实习生/打工人没管理员权限又怕违规 | **路线 A**：官方 `WXBizMsgCrypt` 加密回调 + JSON Webhook 只读网关（`127.0.0.1:18796`）<br>**路线 B**：本地 `WXWork` 目录 / `wecom_drop/` 导出文件只读解析<br>**路线 C**：零管理员一键粘贴企微群通知提纯 + 可选只读 UIA 快照 |
+| 🔒 **全平台本地只读 · 零发消息** | 怕封号、怕篡改原库、Windows 装 C 编译器太折腾 | **微信 4.x 本地只读解码** + **QQ 零 C 编译器纯 Python SQLCipher 4 / 只读 OneBot 11** + **企微合规只读三路线**，不登第三方协议、零发消息接口；水位线仅对成功会话推进，失败会话自动保留重试 |
 | 🔄 **GitHub 一键安全更新** | 升级要重新下载、担心覆盖 `.env` 和本地待办库 | 桌面启动静默检测新版，支持设置页一键更新、`--check-update` / `--update` 与 **`检查更新并一键更新.bat`**，兼容 Git Clone 与 Release ZIP |
-| 🤖 **多引擎 AI 提炼** | 群聊太长看不完，既想离线免费又想轻薄本高精准 | **本地模型 + 云端 API 一键切换**：本机 **Ollama / LM Studio / vLLM**（30s 自动释显存）或 **DeepSeek / 任意 OpenAI 兼容 API** |
-| 🎨 **6 套同步皮肤 + 三形态** | 界面单调刺眼、切窗口总忘今天还剩什么 | 内置 **黑曜翡翠 / 瓷白晨雾 / 极光赛博 / 暖纸自习 / 企鹅星蓝 / 企微靛蓝** 6 套皮肤，主工作台、置顶小浮窗、边缘悬浮球实时联动，支持 `全部 / 微信 / QQ / 企微` 一键筛选 |
-| ⏰ **智能预警 + 自由 DIY** | 截止当天才看到来不及、想按个人习惯二次开发 | 自动提前 **7 天（竞赛/项目/报告）** / **3 天（考试/评审/报名）**置顶；自带 **14 个原生微信 MCP 工具**与隔离端口 `5201` **手机端 HTTPS PWA 同步** |
+| 🤖 **多引擎 AI 提炼** | 群聊太长看不完，既想离线免费又想轻薄本高精准 | **本地模型 + 云端 API 一键切换**：本机 **Ollama / LM Studio / vLLM**（30s 自动释显存）或 **DeepSeek / 任意 OpenAI 兼容 API**（内置 429/5xx 退避重试与 JSON 模式自动回退） |
+| 🎨 **6 套同步皮肤 + 三形态** | 界面单调刺眼、切窗口总忘今天还剩什么 | 内置 **黑曜翡翠 / 瓷白晨雾 / 极光赛博 / 暖纸自习 / 企鹅星蓝 / 企微靛蓝** 6 套皮肤，主工作台、置顶小浮窗、边缘悬浮球实时联动，支持 `全部 / 微信 / QQ / 企微 / 手动` 一键筛选 |
+| ⏰ **智能预警 + 自由 DIY** | 截止当天才看到来不及、想按个人习惯二次开发 | 自动提前 **7 天（竞赛/项目/报告）** / **3 天（考试/评审/报名）**置顶；自带 **14 个原生微信 MCP 工具**与清晰模块结构 |
 
 ---
 
@@ -94,7 +97,7 @@ https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
 
 ### 三平台严格只读引擎
 
-1. **微信 4.x**：内置本地只读解码器（`127.0.0.1:5200`），只读硬盘数据库，不登任何第三方微信协议。
+1. **微信 4.x（含 4.2.x 自动探测与密钥复用）**：内置本地只读解码器（`127.0.0.1:5200`），直读 `Weixin.exe` PE 版本号并按实际消息库/WAL 写入时间自动选中活跃主账号；升级至微信 4.1.12+ / 4.2.x 后支持自动校验复用已有 `all_keys.json` 与通过 64 位主密钥（`--passphrase` / `WECHAT_DB_PASSPHRASE`）本地派生全部库密钥，零解密场景也可随时使用「粘贴/文件导入提纯」。
 2. **QQ（QQNT）**：纯 Python SQLCipher 4 本地直读 `nt_msg.db` / `nt_msg_plain.db`（Windows 零 C 编译器），可选严格只读 OneBot 11 / NapCat HTTP 接口（零发消息接口）。
 3. **企业微信（WeCom / WXWork）**：
    - **路线 A（官方回调 / Webhook）**：标准 `WXBizMsgCrypt`（SHA1 + AES-256-CBC，含纯 Python 兜底实现），配合 `cloudflared` / `Tailscale Funnel` / `frp` 即享秒级实时入库。
@@ -148,8 +151,8 @@ https://github.com/user-attachments/assets/7730e0b4-52b3-4a2e-9af7-6ffc2c8d52cc
 | :--- | :--- | :--- | :--- |
 | **本地部署 · Ollama** | `qwen2.5:7b` / `qwen3:8b` | 100% 本机离线（`127.0.0.1`） | 完全免费、零联网，跑完 30s 自动卸载显存 |
 | **本地部署 · LM Studio / vLLM** | 任意 GGUF / OpenAI 兼容模型 | 本机或局域网内网 | 已有本地推理服务或 GPU 主机 |
-| **DeepSeek 官方 API** | `deepseek-chat` / `deepseek-reasoner` | 仅发送去噪后的增量摘要 | 轻薄本无独显、追求极高提炼精度（自动剥离 `<think>`） |
-| **自定义 OpenAI 兼容 API** | 通义千问 / 硅基流动 / Kimi 等 | 仅发送去噪后的增量摘要 | 自由接入你手头的任意兼容 API 服务商 |
+| **DeepSeek 官方 API** | `deepseek-chat` / `deepseek-reasoner` | 仅向用户配置的 API 发送去噪后的增量消息片段与现有待办标题（用于提炼与去重） | 轻薄本无独显、追求极高提炼精度（自动剥离 `<think>`） |
+| **自定义 OpenAI 兼容 API** | 通义千问 / 硅基流动 / Kimi 等 | 仅向用户配置的 API 发送去噪后的增量消息片段与现有待办标题（聊天数据库本身始终留在本地） | 自由接入你手头的任意兼容 API 服务商 |
 
 ---
 
@@ -194,7 +197,7 @@ cd third_party\wechat-cli
 npm install && npm run build
 cd ..\..
 
-# 3. 启动 v3.1 微信 + QQ + 企业微信三端融合工作台 + 置顶小浮窗
+# 3. 启动 v3.2 微信 + QQ + 企业微信三端融合工作台 + 置顶小浮窗
 python run.py --app hybrid --mode both
 ```
 
@@ -278,7 +281,7 @@ python3 run.py --app hybrid --mode both
 </details>
 
 <details>
-<summary><b>Q3：之前装过 v2.0 / v3.0，升级到 v3.1 会清掉我的待办和 API Key 吗？</b></summary>
+<summary><b>Q3：之前装过 v2.0 / v3.0 / v3.1，升级到 v3.2 会清掉我的待办和 API Key 吗？</b></summary>
 
 不会！无论是 `git pull` 还是双击 `检查更新并一键更新.bat`，内置安全更新器都会先在 `.update_backup/` 备份并严格保护 `.env`、`*.db` 本地数据库与 `~/.wechat-agent-bridge/` 用户配置。
 </details>

@@ -383,19 +383,19 @@ class UpdaterIntegrationTests(unittest.TestCase):
     def test_cli_check_and_force_zip_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            raw_zip, sha256 = _make_zip_bytes({"repo-3.2.0/hello.txt": b"world"})
-            self.mock_gh.zip_routes["/downloads/cli-3.2.0.zip"] = raw_zip
+            raw_zip, sha256 = _make_zip_bytes({"repo-9.9.0/hello.txt": b"world"})
+            self.mock_gh.zip_routes["/downloads/cli-9.9.0.zip"] = raw_zip
             self.mock_gh.release_status = 200
             self.mock_gh.release_payload = {
-                "tag_name": "v3.2.0",
-                "name": "v3.2.0",
+                "tag_name": "v9.9.0",
+                "name": "v9.9.0",
                 "body": "CLI test",
                 "published_at": "2026-12-04T12:00:00Z",
-                "html_url": "https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v3.2.0",
+                "html_url": "https://github.com/shisisishi/wechat-agent-bridge/releases/tag/v9.9.0",
                 "assets": [
                     {
-                        "name": "bridge-v3.2.0.zip",
-                        "browser_download_url": f"{self.mock_gh.base_url}/downloads/cli-3.2.0.zip",
+                        "name": "bridge-v9.9.0.zip",
+                        "browser_download_url": f"{self.mock_gh.base_url}/downloads/cli-9.9.0.zip",
                         "digest": f"sha256:{sha256}",
                     }
                 ],
