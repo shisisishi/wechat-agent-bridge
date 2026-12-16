@@ -246,6 +246,9 @@ class UpdaterIntegrationTests(unittest.TestCase):
                 "hybrid_sources.json": '{"qq_enabled": true}\n',
                 "third_party/wechat-cli/.env": "WX_KEY=keep\n",
                 "third_party/wechat-cli/decrypted/message_0.db": "DECRYPTED_KEEP",
+                "third_party/wechat-cli/python/all_keys.json": '{"message": {"enc_key": "keep"}}',
+                "third_party/wechat-cli/python/image_key.txt": '{"key": "keep_image_key_16", "xor_key": 51}',
+                "third_party/wechat-cli/data/image_map.json": '{"entries": {}}',
             }
             for rel, content in protected_contents.items():
                 p = root / Path(rel)
@@ -264,6 +267,9 @@ class UpdaterIntegrationTests(unittest.TestCase):
                 "wechat-agent-bridge-3.1.0/hybrid_sources.json": b"{}",
                 "wechat-agent-bridge-3.1.0/third_party/wechat-cli/.env": b"BAD",
                 "wechat-agent-bridge-3.1.0/third_party/wechat-cli/decrypted/message_0.db": b"BAD",
+                "wechat-agent-bridge-3.1.0/third_party/wechat-cli/python/all_keys.json": b"BAD",
+                "wechat-agent-bridge-3.1.0/third_party/wechat-cli/python/image_key.txt": b"BAD",
+                "wechat-agent-bridge-3.1.0/third_party/wechat-cli/data/image_map.json": b"BAD",
             }
             raw_zip, sha256 = _make_zip_bytes(zip_entries)
             self.mock_gh.zip_routes["/downloads/good-3.1.0.zip"] = raw_zip
@@ -294,7 +300,7 @@ class UpdaterIntegrationTests(unittest.TestCase):
             self.assertTrue(res["ok"], res)
             self.assertEqual(res["mode"], "zip")
             self.assertEqual(res["updated_files_count"], 3)
-            self.assertEqual(res["skipped_protected_count"], 7)
+            self.assertEqual(res["skipped_protected_count"], 10)
             self.assertTrue(res["requirements_changed"])
             self.assertTrue(Path(res["backup_dir"]).is_dir())
             self.assertEqual(

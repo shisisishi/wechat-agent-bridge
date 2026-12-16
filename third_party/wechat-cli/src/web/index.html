@@ -2034,7 +2034,8 @@ window.batchDownload = async function() {
   for (const f of files) {
     try {
       const prefix = f.type === 'image' ? '/api/image?path=' : f.type === 'video' ? '/api/video?path=' : '/api/file?path=';
-      const url = API + prefix + encodeURIComponent(f.mediaPath);
+      const talkerSuffix = f.type === 'image' && f.talker ? `&talker=${encodeURIComponent(f.talker)}` : '';
+      const url = API + prefix + encodeURIComponent(f.mediaPath) + talkerSuffix;
       const resp = await fetch(url);
       if (!resp.ok) continue;
       const blob = await resp.blob();
@@ -2137,11 +2138,11 @@ async function renderFilesPage() {
       list.innerHTML = `<div style="font-size:13px;color:var(--text-secondary);margin-bottom:12px">共 ${countLabel}，图片 ${images.length} 张</div>
       <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px">
         ${images.map((f, i) => `<div style="position:relative;cursor:pointer" onclick="openMediaLightbox(${i})" data-img-idx="${i}">
-          <img src="${API}/api/image?path=${encodeURIComponent(f.mediaPath)}&_t=1" style="width:120px;height:120px;object-fit:cover;border-radius:8px;background:var(--bg-hover)" loading="lazy" onerror="this.outerHTML='<div style=\\'width:120px;height:120px;background:var(--bg-hover);border-radius:8px;display:flex;align-items:center;justify-content:center\\'>❌</div>'">
+          <img src="${API}/api/image?path=${encodeURIComponent(f.mediaPath)}${f.talker ? `&talker=${encodeURIComponent(f.talker)}` : ''}&_t=1" style="width:120px;height:120px;object-fit:cover;border-radius:8px;background:var(--bg-hover)" loading="lazy" onerror="this.outerHTML='<div style=\\'width:120px;height:120px;background:var(--bg-hover);border-radius:8px;display:flex;align-items:center;justify-content:center\\'>❌</div>'">
           <div style="position:absolute;bottom:4px;left:4px;right:4px;font-size:10px;color:white;background:rgba(0,0,0,0.6);border-radius:4px;padding:2px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(f.talkerName || '')} ${new Date(f.time).toLocaleDateString('zh-CN')}</div>
         </div>`).join('')}
       </div>`;
-      const imgList = images.map(f => `${API}/api/image?path=${encodeURIComponent(f.mediaPath)}&_t=1`);
+      const imgList = images.map(f => `${API}/api/image?path=${encodeURIComponent(f.mediaPath)}${f.talker ? `&talker=${encodeURIComponent(f.talker)}` : ''}&_t=1`);
       window.openMediaLightbox = function(idx) {
         const fakeImg = { src: imgList[idx] };
         const overlay = document.createElement('div');
@@ -2647,9 +2648,12 @@ function renderSetupPage() {
         </div>
 
         <div class="setup-step">
-          <h3><span class="step-number">2.5</span> 扫描图片密钥</h3>
-          <p style="color:var(--text-secondary);margin-bottom:12px">如需查看图片，需先扫描微信进程内存获取图片解密密钥。请确保微信正在运行且已查看过部分图片。</p>
-          <button class="btn btn-primary" onclick="doScanImageKey(this)">扫描图片密钥</button>
+          <h3><span class="step-number">2.5</span> 图片自动解密与明文缓存映射</h3>
+          <p style="color:var(--text-secondary);margin-bottom:12px">服务启动及首次加载图片时会自动尝试扫描微信图片密钥；若微信此前未打开，可在此手动扫描，或重建离线尾部指纹映射作为兜底回退。</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-primary" onclick="doScanImageKey(this)">扫描图片密钥</button>
+            <button class="btn btn-secondary" onclick="doRebuildImageMap(this)">重建明文缓存指纹映射</button>
+          </div>
           <div id="imageKeyResult" class="log-output" style="margin-top:12px;display:none"></div>
         </div>
 
@@ -2904,15 +2908,100 @@ window.doScanImageKey = async function(btn) {
   }
 };
 
+window.doRebuildImageMap = async function(btn) {
+  const origText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = origText + '...';
+  const el = $('#imageKeyResult');
+  el.style.display = 'block';
+  el.textContent = '正在按尾部指纹索引微信明文缓存并配对 .dat 图片...';
+  try {
+    const res = await api('/api/rebuild-image-map', { method: 'POST' });
+    if (res.success) {
+      const xorStr = res.xorKey !== null && res.xorKey !== undefined ? `0x${Number(res.xorKey).toString(16)}` : '未识别';
+      el.textContent = `映射重建完成！扫描明文图 ${res.scannedPlaintext} 张、.dat ${res.scannedDat} 张，成功配对 ${res.matchedCount} 张（XOR=${xorStr}）。`;
+      showToast(`已配对 ${res.matchedCount} 张缓存原图`);
+    } else {
+      el.textContent = `映射失败: ${res.error || '未知错误'}`;
+    }
+  } catch (e) {
+    el.textContent = '错误: ' + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origText;
+  }
+};
+
 function updateNav() {
   $$('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.page === state.page));
   if (typeof window.__syncNavIndicator === 'function') window.__syncNavIndicator();
 }
 
+let imageUnlockInFlight = null;
+
+window.autoUnlockAndReloadImages = async function() {
+  if (imageUnlockInFlight) return imageUnlockInFlight;
+  imageUnlockInFlight = (async () => {
+    const wraps = Array.from(document.querySelectorAll('.image-error-wrap[data-orig-src]'));
+    wraps.forEach(w => {
+      const link = w.querySelector('.image-unlock-link');
+      if (link) link.textContent = '正在自动扫描密钥并加载...';
+    });
+    try {
+      let ok = false;
+      const scanRes = await api('/api/scan-image-key', { method: 'POST' });
+      if (scanRes && scanRes.success) {
+        ok = true;
+        showToast('图片密钥已自动获取，正在刷新聊天图片...');
+      } else {
+        const mapRes = await api('/api/rebuild-image-map', { method: 'POST' });
+        if (mapRes && mapRes.success && mapRes.matchedCount > 0) {
+          ok = true;
+          showToast(`已通过缓存指纹配对 ${mapRes.matchedCount} 张图片，正在刷新...`);
+        }
+      }
+      const ts = Date.now();
+      wraps.forEach(w => {
+        const origSrc = w.getAttribute('data-orig-src');
+        if (!origSrc) return;
+        const cleanSrc = origSrc.replace(/([?&])_retry=\d+/g, '').replace(/[?&]$/, '');
+        const sep = cleanSrc.includes('?') ? '&' : '?';
+        const bubble = document.createElement('div');
+        bubble.className = 'message-bubble image-bubble';
+        const img = document.createElement('img');
+        img.className = 'chat-image';
+        img.alt = '[图片]';
+        img.loading = 'lazy';
+        img.setAttribute('data-orig-src', cleanSrc);
+        img.onclick = function() { openLightbox(this); };
+        img.onerror = function() { handleImageError(this); };
+        img.src = `${cleanSrc}${sep}_retry=${ts}`;
+        bubble.appendChild(img);
+        w.replaceWith(bubble);
+      });
+      if (!ok) {
+        showToast('暂未扫描到密钥，请先启动 PC 微信并查看任意图片后重试', 'error');
+      }
+    } catch (e) {
+      showToast('自动加载图片失败: ' + e.message, 'error');
+      wraps.forEach(w => {
+        const link = w.querySelector('.image-unlock-link');
+        if (link) link.textContent = '点击自动加载图片';
+      });
+    } finally {
+      imageUnlockInFlight = null;
+    }
+  })();
+  return imageUnlockInFlight;
+};
+
 window.handleImageError = function(img) {
   img.onerror = null;
+  const origSrc = img.getAttribute('data-orig-src') || img.getAttribute('src') || '';
   const wrap = document.createElement('div');
-  wrap.innerHTML = '<span class="media-icon">&#128247;</span> [图片] <a href="javascript:void(0)" onclick="event.stopPropagation();navigateTo(\'setup\')" style="font-size:12px">点击扫描图片密钥</a>';
+  wrap.className = 'message-bubble media-bubble image-error-wrap';
+  wrap.setAttribute('data-orig-src', origSrc);
+  wrap.innerHTML = '<span class="media-icon">&#128247;</span> [图片] <a href="javascript:void(0)" class="image-unlock-link" onclick="event.stopPropagation();autoUnlockAndReloadImages()" style="font-size:12px">点击自动加载图片</a>';
   img.parentElement.replaceWith(wrap);
 };
 

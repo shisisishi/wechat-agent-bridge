@@ -29,6 +29,8 @@ const MAX_REGION = 500n * 1024n * 1024n;
 export interface MemRegion {
   base: bigint;
   size: bigint;
+  protect?: number;
+  type?: number;
 }
 
 export function findWechatPids(): Array<{ pid: number; memKb: number }> {
@@ -81,6 +83,7 @@ export function enumRegions(handle: any): MemRegion[] {
     const size = BigInt(mbi.RegionSize as any);
     const state = mbi.State as number;
     const protect = mbi.Protect as number;
+    const type = mbi.Type as number;
 
     if (
       state === MEM_COMMIT &&
@@ -88,7 +91,7 @@ export function enumRegions(handle: any): MemRegion[] {
       size > 0n &&
       size < MAX_REGION
     ) {
-      regions.push({ base, size });
+      regions.push({ base, size, protect, type });
     }
 
     const next = base + size;

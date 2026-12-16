@@ -72,6 +72,9 @@ PROTECTED_REL_PREFIXES = (
     "third_party/wechat-cli/.env",
     "third_party/wechat-cli/decrypted",
     "third_party/wechat-cli/node_modules",
+    "third_party/wechat-cli/data",
+    "third_party/wechat-cli/python/all_keys.json",
+    "third_party/wechat-cli/python/image_key.txt",
 )
 
 _CORE_VER_RE = re.compile(r"^\s*[vV]?(\d+(?:\.\d+)*)")

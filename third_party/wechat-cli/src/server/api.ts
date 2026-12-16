@@ -13,11 +13,14 @@ import { decryptAllDatabases } from "../db/db-decrypt.js";
 import { extractDbKeys } from "../db/key-extractor.js";
 import { getConfig, saveEnvFile, PACKAGE_ROOT } from "../config.js";
 import {
-  resolveImagePath,
+  resolveImageCandidates,
   resolveVideoPath,
   decryptImage,
   scanImageKey,
+  ensureImageKeyAuto,
   getImageKeyStatus,
+  rebuildImageMap,
+  lookupFallbackPlaintextImage,
   detectMime,
   isWxgf,
   convertWxgfToJpg,
@@ -96,7 +99,7 @@ app.get("/api/status", (c) => {
     tables,
     wechatPath: config.wechatPath || "not configured",
     wechatDbSrcPath: config.wechatDbSrcPath || "not configured",
-    hasImageKey: !!config.imageKey,
+    hasImageKey: !!config.imageKey || getImageKeyStatus().available,
     selfWxid: config.selfWxid || "",
     aiEnabled: isAiEnabled(),
     aiApiUrl: config.aiApiUrl || "",
@@ -405,55 +408,84 @@ h1{font-size:18px;color:#333;border-bottom:1px solid #ddd;padding-bottom:8px}
 </style></head><body><h1>聊天记录 - ${escHtml(talker)} (${messages.length}条)</h1>${rows}</body></html>`;
 }
 
+async function buildImageResponse(
+  decrypted: Buffer,
+  fallbackLabel?: string
+): Promise<Response | null> {
+  if (isWxgf(decrypted)) {
+    const jpg = await convertWxgfToJpg(decrypted);
+    if (!jpg) return null;
+    const headers: Record<string, string> = {
+      "Content-Type": "image/jpeg",
+      "Cache-Control": "public, max-age=3600",
+    };
+    if (fallbackLabel) headers["X-Image-Source"] = fallbackLabel;
+    return new Response(new Uint8Array(jpg), { headers });
+  }
+  const mime = detectMime(decrypted);
+  if (mime === "application/octet-stream") return null;
+  const headers: Record<string, string> = {
+    "Content-Type": mime,
+    "Cache-Control": "public, max-age=3600",
+  };
+  if (fallbackLabel) headers["X-Image-Source"] = fallbackLabel;
+  return new Response(new Uint8Array(decrypted), { headers });
+}
+
 app.get("/api/image", async (c) => {
   const mediaPath = c.req.query("path");
-  const talker = c.req.query("talker");
-  const seq = c.req.query("seq");
-
-  if (!mediaPath || !talker) {
-    return c.json({ error: "path and talker are required" }, 400);
+  if (!mediaPath) {
+    return c.json({ error: "path is required" }, 400);
   }
 
   const config = getConfig();
   const original = c.req.query("original") === "true";
-  const datPath = resolveImagePath(config.wechatDbSrcPath, talker, mediaPath, original);
+  const candidates = resolveImageCandidates(config.wechatDbSrcPath, mediaPath, original);
 
-  if (!datPath) {
+  if (candidates.length === 0) {
     return c.json({ error: "Image file not found" }, 404);
   }
 
-  const decrypted = await decryptImage(datPath);
-  if (!decrypted) {
-    return c.json({ error: "Image decryption key not available", keyStatus: getImageKeyStatus() }, 503);
+  const tryDecryptCandidates = async (): Promise<Response | null> => {
+    for (const cand of candidates) {
+      const decrypted = await decryptImage(cand);
+      if (!decrypted) continue;
+      const resp = await buildImageResponse(decrypted, "decrypt");
+      if (resp) return resp;
+    }
+    return null;
+  };
+
+  // Tier 1: Direct decrypt (V1 fixed key / V2 cached or .env key / simple XOR / plaintext)
+  let resp = await tryDecryptCandidates();
+  if (resp) return resp;
+
+  // Tier 2: Single-flight automatic V2 image AES key scan on first request if key missing
+  if (!getImageKeyStatus().available) {
+    const scanned = await ensureImageKeyAuto();
+    if (scanned) {
+      resp = await tryDecryptCandidates();
+      if (resp) return resp;
+    }
   }
 
-  if (isWxgf(decrypted)) {
-    const jpg = await convertWxgfToJpg(decrypted);
-    if (jpg) {
-      return new Response(new Uint8Array(jpg), {
-        headers: { "Content-Type": "image/jpeg", "Cache-Control": "public, max-age=3600" },
-      });
-    }
-
-    if (original) {
-      const thumbPath = resolveImagePath(config.wechatDbSrcPath, talker, mediaPath, false);
-      if (thumbPath && thumbPath !== datPath) {
-        const thumbDec = await decryptImage(thumbPath);
-        if (thumbDec && !isWxgf(thumbDec)) {
-          return new Response(new Uint8Array(thumbDec), {
-            headers: { "Content-Type": "image/jpeg", "Cache-Control": "public, max-age=3600" },
-          });
-        }
-      }
-    }
-
-    return c.json({ error: "wxgf conversion failed" }, 500);
+  // Tier 3: Offline tail-fingerprint plaintext cache fallback (image_map.json + live cache match)
+  for (const cand of candidates) {
+    const fallbackBuf = lookupFallbackPlaintextImage(cand, config.wechatDbSrcPath);
+    if (!fallbackBuf) continue;
+    resp = await buildImageResponse(fallbackBuf, "tail-cache-fallback");
+    if (resp) return resp;
   }
 
-  const mime = detectMime(decrypted);
-  return new Response(new Uint8Array(decrypted), {
-    headers: { "Content-Type": mime, "Cache-Control": "public, max-age=3600" },
-  });
+  return c.json(
+    {
+      error: "Image decryption key not available",
+      keyStatus: getImageKeyStatus(),
+      canAutoScan: true,
+    },
+    503,
+    { "Cache-Control": "no-store" }
+  );
 });
 
 app.get("/api/emoji", async (c) => {
@@ -684,11 +716,30 @@ app.get("/api/img-proxy", async (c) => {
 });
 
 app.post("/api/scan-image-key", async (c) => {
-  const result = await scanImageKey();
-  if (result) {
-    return c.json({ success: true, key: result.key, xor_key: result.xor_key });
+  const result = await scanImageKey({ force: true });
+  if (result && result.key) {
+    return c.json({
+      success: true,
+      key: result.key,
+      xor_key: result.xor_key,
+      key_encoding: result.key_encoding || "ascii16",
+    });
   }
-  return c.json({ success: false, error: "Key not found. Try viewing some images in WeChat first." });
+  return c.json({
+    success: false,
+    error: "未在微信进程内存中扫描到有效图片密钥（请先打开微信并在微信内查看任意一张图片后重试，或点击「重建明文缓存指纹映射」启用离线回退）。",
+    keyStatus: getImageKeyStatus(),
+  });
+});
+
+app.post("/api/rebuild-image-map", async (c) => {
+  const config = getConfig();
+  const result = rebuildImageMap(config.wechatDbSrcPath);
+  return c.json({
+    success: true,
+    ...result,
+    keyStatus: getImageKeyStatus(),
+  });
 });
 
 app.post("/api/ai/chat", async (c) => {

@@ -375,125 +375,291 @@ export function extractDbKeys(dbDir: string): ExtractDbKeysResult {
   return { keys, details };
 }
 
-function verifyImageAesKey(ciphertext: Buffer, keyStr: string): boolean {
-  if (keyStr.length < 16) return false;
-  const keyBytes = Buffer.from(keyStr.substring(0, 16), "ascii");
+const SIG_V2 = Buffer.from([0x07, 0x08, 0x56, 0x32, 0x08, 0x07]);
+const SIG_V1 = Buffer.from([0x07, 0x08, 0x56, 0x31, 0x08, 0x07]);
+const MEM_PRIVATE = 0x20000;
+const PAGE_READWRITE = 0x04;
+
+function isValidJpegStart(dec: Buffer): boolean {
+  if (dec.length < 4) return false;
+  if (dec[0] !== 0xff || dec[1] !== 0xd8 || dec[2] !== 0xff) return false;
+  const marker = dec[3];
+  return (
+    (marker >= 0xe0 && marker <= 0xef) ||
+    marker === 0xdb ||
+    marker === 0xc0 ||
+    marker === 0xc2 ||
+    marker === 0xfe
+  );
+}
+
+function isRecognizedImageStart(dec: Buffer): boolean {
+  if (dec.length < 4) return false;
+  if (isValidJpegStart(dec)) return true;
+  if (dec[0] === 0x89 && dec[1] === 0x50 && dec[2] === 0x4e && dec[3] === 0x47) return true; // PNG
+  if (dec[0] === 0x47 && dec[1] === 0x49 && dec[2] === 0x46 && dec[3] === 0x38) return true; // GIF8
+  if (dec[0] === 0x52 && dec[1] === 0x49 && dec[2] === 0x46 && dec[3] === 0x46) return true; // RIFF/WebP
+  if (dec[0] === 0x77 && dec[1] === 0x78 && dec[2] === 0x67 && dec[3] === 0x66) return true; // wxgf
+  if (dec[0] === 0x42 && dec[1] === 0x4d) return true; // BMP
+  return false;
+}
+
+export function verifyImageAesKeyBytes(
+  templates: Buffer[],
+  keyBytes: Buffer,
+  confirmedJpeg: boolean
+): boolean {
+  if (keyBytes.length !== 16 || templates.length === 0) return false;
   try {
-    const decipher = crypto.createDecipheriv("aes-128-ecb", keyBytes, null);
-    decipher.setAutoPadding(false);
-    const dec = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-    return dec.length >= 3 && dec[0] === 0xff && dec[1] === 0xd8 && dec[2] === 0xff;
+    for (const ciphertext of templates) {
+      const decipher = crypto.createDecipheriv("aes-128-ecb", keyBytes, null);
+      decipher.setAutoPadding(false);
+      const dec = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+      const ok = confirmedJpeg ? isValidJpegStart(dec) : isRecognizedImageStart(dec);
+      if (!ok) return false;
+    }
+    return true;
   } catch {
     return false;
   }
 }
 
-function getTemplateCiphertext(attachBase: string): Buffer | null {
-  const sig = Buffer.from([0x07, 0x08, 0x56, 0x32, 0x08, 0x07]);
-  let result: Buffer | null = null;
+function readDatHeaderAndTail(fullPath: string): {
+  size: number;
+  header: Buffer;
+  tail2: Buffer;
+} | null {
+  let fd: number | null = null;
+  try {
+    const stat = fs.statSync(fullPath);
+    if (!stat.isFile() || stat.size < 2) return null;
+    fd = fs.openSync(fullPath, "r");
+    const hdrLen = Math.min(31, stat.size);
+    const header = Buffer.allocUnsafe(hdrLen);
+    const r1 = fs.readSync(fd, header, 0, hdrLen, 0);
+    const tail2 = Buffer.allocUnsafe(2);
+    const r2 = fs.readSync(fd, tail2, 0, 2, stat.size - 2);
+    if (r1 < hdrLen || r2 < 2) return null;
+    return { size: stat.size, header, tail2 };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
 
-  function scan(dir: string, depth: number): boolean {
-    if (result || depth > 5) return !!result;
-    let entries: fs.Dirent[];
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return false; }
-    for (const entry of entries) {
-      if (result) return true;
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (scan(fullPath, depth + 1)) return true;
-      } else if (entry.name.endsWith("_t.dat")) {
-        try {
-          const data = fs.readFileSync(fullPath);
-          if (data.length >= 0x1f && data.subarray(0, 6).equals(sig)) {
-            result = Buffer.from(data.subarray(0x0f, 0x1f));
-            return true;
-          }
-        } catch { /* skip */ }
+export function deriveXorKeyFromAttach(attachBase: string): number | null {
+  if (!attachBase || !fs.existsSync(attachBase)) return null;
+  const thumbVotes = new Map<number, number>();
+  const otherVotes = new Map<number, number>();
+  let thumbSampled = 0;
+  let otherSampled = 0;
+  let filesVisited = 0;
+
+  function sampleFile(fullPath: string, isThumb: boolean) {
+    const info = readDatHeaderAndTail(fullPath);
+    if (!info) return;
+    if (info.header.length >= 15) {
+      const sig = info.header.subarray(0, 6);
+      if (sig.equals(SIG_V2) || sig.equals(SIG_V1)) {
+        const xorSize = info.header.readUInt32LE(10);
+        if (xorSize < 2) return;
       }
     }
-    return false;
+    const xorFF = info.tail2[0] ^ 0xff;
+    const xorD9 = info.tail2[1] ^ 0xd9;
+    if (xorFF !== xorD9) return;
+    const target = isThumb ? thumbVotes : otherVotes;
+    target.set(xorFF, (target.get(xorFF) || 0) + 1);
+    if (isThumb) thumbSampled++;
+    else otherSampled++;
+  }
+
+  function scan(dir: string, depth: number) {
+    if (thumbSampled >= 60 || filesVisited >= 1500 || depth > 5) return;
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (thumbSampled >= 60 || filesVisited >= 1500) return;
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        scan(fullPath, depth + 1);
+      } else if (entry.name.endsWith("_t.dat")) {
+        filesVisited++;
+        sampleFile(fullPath, true);
+      } else if (entry.name.endsWith(".dat") && otherSampled < 40) {
+        filesVisited++;
+        sampleFile(fullPath, false);
+      }
+    }
   }
 
   scan(attachBase, 0);
-  return result;
+  const chosen = thumbSampled >= 3 || otherSampled === 0 ? thumbVotes : otherVotes;
+  if (chosen.size === 0) {
+    const merged = thumbVotes.size > 0 ? thumbVotes : otherVotes;
+    if (merged.size === 0) return null;
+    let bestKey: number | null = null;
+    let bestCount = 0;
+    for (const [k, count] of merged) {
+      if (count > bestCount) { bestCount = count; bestKey = k; }
+    }
+    return bestKey;
+  }
+
+  let bestKey: number | null = null;
+  let bestCount = 0;
+  for (const [k, count] of chosen) {
+    if (count > bestCount) { bestCount = count; bestKey = k; }
+  }
+  return bestKey;
+}
+
+export function collectV2TemplateCiphertexts(
+  attachBase: string,
+  xorKey: number
+): { templates: Buffer[]; confirmedJpeg: boolean } {
+  if (!attachBase || !fs.existsSync(attachBase)) {
+    return { templates: [], confirmedJpeg: false };
+  }
+
+  const jpegDistinct: Buffer[] = [];
+  const jpegSeenHex = new Set<string>();
+  const jpegAll: Buffer[] = [];
+  const fallbackAny: Buffer[] = [];
+  let visited = 0;
+
+  function inspectFile(fullPath: string) {
+    const info = readDatHeaderAndTail(fullPath);
+    if (!info || info.header.length < 31) return;
+    if (!info.header.subarray(0, 6).equals(SIG_V2)) return;
+    const aesSize = info.header.readUInt32LE(6);
+    const xorSize = info.header.readUInt32LE(10);
+    if (aesSize < 16) return;
+
+    const ct = Buffer.from(info.header.subarray(15, 31));
+    const ctHex = ct.toString("hex");
+    if (fallbackAny.length < 3) {
+      fallbackAny.push(ct);
+    }
+
+    if (xorSize >= 2 && (info.tail2[0] ^ xorKey) === 0xff && (info.tail2[1] ^ xorKey) === 0xd9) {
+      if (jpegAll.length < 3) jpegAll.push(ct);
+      if (!jpegSeenHex.has(ctHex)) {
+        jpegSeenHex.add(ctHex);
+        jpegDistinct.push(ct);
+      }
+    }
+  }
+
+  function scan(dir: string, depth: number) {
+    if (jpegDistinct.length >= 3 || visited >= 600 || depth > 5) return;
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    // Prefer _t.dat files in this directory first
+    const thumbs: string[] = [];
+    const others: string[] = [];
+    const subdirs: string[] = [];
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) subdirs.push(fullPath);
+      else if (entry.name.endsWith("_t.dat")) thumbs.push(fullPath);
+      else if (entry.name.endsWith(".dat")) others.push(fullPath);
+    }
+    for (const fp of thumbs) {
+      if (jpegDistinct.length >= 3 || visited >= 600) return;
+      visited++;
+      inspectFile(fp);
+    }
+    for (const fp of others) {
+      if (jpegDistinct.length >= 3 || visited >= 600) return;
+      visited++;
+      inspectFile(fp);
+    }
+    for (const sub of subdirs) {
+      if (jpegDistinct.length >= 3 || visited >= 600) return;
+      scan(sub, depth + 1);
+    }
+  }
+
+  scan(attachBase, 0);
+
+  if (jpegDistinct.length > 0) {
+    return { templates: jpegDistinct.slice(0, 3), confirmedJpeg: true };
+  }
+  if (jpegAll.length > 0) {
+    return { templates: jpegAll.slice(0, 3), confirmedJpeg: true };
+  }
+  return { templates: fallbackAny.slice(0, 3), confirmedJpeg: false };
 }
 
 export interface ExtractImageKeyResult {
   key: string;
   xor_key: number;
-}
-
-function deriveXorKeyInline(attachBase: string): number | null {
-  const pairs: Array<[number, number]> = [];
-  function scan(dir: string, depth: number) {
-    if (pairs.length >= 20 || depth > 5) return;
-    let entries: fs.Dirent[];
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const entry of entries) {
-      if (pairs.length >= 20) return;
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) { scan(fullPath, depth + 1); }
-      else if (entry.name.endsWith("_t.dat")) {
-        try {
-          const fdata = fs.readFileSync(fullPath);
-          if (fdata.length >= 2) pairs.push([fdata[fdata.length - 2], fdata[fdata.length - 1]]);
-        } catch { /* skip */ }
-      }
-    }
-  }
-  scan(attachBase, 0);
-  if (pairs.length === 0) return null;
-  const counter = new Map<string, number>();
-  for (const [b0, b1] of pairs) {
-    const k = `${b0},${b1}`;
-    counter.set(k, (counter.get(k) || 0) + 1);
-  }
-  let best: [number, number] | null = null;
-  let bestCount = 0;
-  for (const [k, count] of counter) {
-    if (count > bestCount) { bestCount = count; const p = k.split(","); best = [parseInt(p[0]), parseInt(p[1])]; }
-  }
-  if (!best) return null;
-  const xorFF = best[0] ^ 0xff;
-  const xorD9 = best[1] ^ 0xd9;
-  return xorFF === xorD9 ? xorFF : null;
+  key_encoding?: "ascii16" | "raw_hex";
 }
 
 export function extractImageKey(attachBase: string): ExtractImageKeyResult | null {
-  const xorKey = deriveXorKeyInline(attachBase);
+  const xorKey = deriveXorKeyFromAttach(attachBase);
   if (xorKey === null) return null;
 
-  const ciphertext = getTemplateCiphertext(attachBase);
-  if (!ciphertext) return { key: "", xor_key: xorKey };
+  const { templates, confirmedJpeg } = collectV2TemplateCiphertexts(attachBase, xorKey);
+  if (templates.length === 0) return null;
 
-  const pids = findWechatPids();
-  if (pids.length === 0) return { key: "", xor_key: xorKey };
+  const pids = findWechatPids().slice(0, 4);
+  if (pids.length === 0) return null;
 
-  const alnumRe = /[a-z0-9]{32,40}/g;
+  const lowerHex32Re = /(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])/g;
+  const anyHex32Re = /(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])/g;
+  const alnum16Re = /(?<![a-zA-Z0-9])[a-z0-9]{16}(?![a-zA-Z0-9])/g;
+  const utf16Hex32Re = /(?:[0-9a-fA-F]\x00){32}/g;
 
+  const seenAscii = new Set<string>();
+  const seenRaw = new Set<string>();
+
+  const testAscii = (fullKey: string): ExtractImageKeyResult | null => {
+    const k16 = fullKey.substring(0, 16);
+    if (seenAscii.has(k16)) return null;
+    seenAscii.add(k16);
+    if (verifyImageAesKeyBytes(templates, Buffer.from(k16, "ascii"), confirmedJpeg)) {
+      return { key: fullKey, xor_key: xorKey, key_encoding: "ascii16" };
+    }
+    return null;
+  };
+
+  const testRawHex = (hex32: string): ExtractImageKeyResult | null => {
+    const norm = hex32.toLowerCase();
+    if (seenRaw.has(norm)) return null;
+    seenRaw.add(norm);
+    const raw = Buffer.from(norm, "hex");
+    if (raw.length === 16 && verifyImageAesKeyBytes(templates, raw, confirmedJpeg)) {
+      return { key: norm, xor_key: xorKey, key_encoding: "raw_hex" };
+    }
+    return null;
+  };
+
+  // Pass 1: Fast heap pass (MEM_PRIVATE + PAGE_READWRITE, lowercase 32-hex)
   for (const { pid } of pids) {
     const handle = openProcess(pid);
     if (!handle) continue;
-
     try {
       const regions = enumRegions(handle);
-      for (const { base, size } of regions) {
+      const fastRegions = regions.filter(
+        (r) =>
+          (r.type === undefined || r.type === MEM_PRIVATE) &&
+          (r.protect === undefined || r.protect === PAGE_READWRITE)
+      );
+      for (const { base, size } of fastRegions) {
         const data = readMemory(handle, base, size);
         if (!data) continue;
-
         const text = data.toString("latin1");
-        alnumRe.lastIndex = 0;
-        let match: RegExpExecArray | null;
-        while ((match = alnumRe.exec(text)) !== null) {
-          const candidate = match[0];
-          if (candidate.length >= 32) {
-            for (let j = 0; j <= candidate.length - 32; j++) {
-              const keyStr = candidate.substring(j, j + 32);
-              if (verifyImageAesKey(ciphertext, keyStr)) {
-                return { key: keyStr, xor_key: xorKey };
-              }
-            }
-          }
+        lowerHex32Re.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = lowerHex32Re.exec(text)) !== null) {
+          const hit = testAscii(m[0]);
+          if (hit) return hit;
         }
       }
     } finally {
@@ -501,5 +667,45 @@ export function extractImageKey(attachBase: string): ExtractImageKeyResult | nul
     }
   }
 
-  return { key: "", xor_key: xorKey };
+  // Pass 2: Thorough fallback across all readable regions & encodings
+  for (const { pid } of pids) {
+    const handle = openProcess(pid);
+    if (!handle) continue;
+    try {
+      const regions = enumRegions(handle);
+      for (const { base, size } of regions) {
+        const data = readMemory(handle, base, size);
+        if (!data) continue;
+        const text = data.toString("latin1");
+
+        anyHex32Re.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = anyHex32Re.exec(text)) !== null) {
+          const s = m[0];
+          const hitA = testAscii(s) || testAscii(s.toLowerCase());
+          if (hitA) return hitA;
+          const hitR = testRawHex(s);
+          if (hitR) return hitR;
+        }
+
+        alnum16Re.lastIndex = 0;
+        while ((m = alnum16Re.exec(text)) !== null) {
+          const hit = testAscii(m[0]);
+          if (hit) return hit;
+        }
+
+        utf16Hex32Re.lastIndex = 0;
+        while ((m = utf16Hex32Re.exec(text)) !== null) {
+          let decoded = "";
+          for (let i = 0; i < m[0].length; i += 2) decoded += m[0][i];
+          const hit = testAscii(decoded) || testAscii(decoded.toLowerCase()) || testRawHex(decoded);
+          if (hit) return hit;
+        }
+      }
+    } finally {
+      closeProcess(handle);
+    }
+  }
+
+  return null;
 }

@@ -239,6 +239,23 @@ async function startWebMode() {
       console.log(`WeChat CLI Web UI running at http://${host}:${info.port}`);
       console.log(`Data directory: ${getConfig().dataDir}`);
       console.log(`Auto refresh: every ${autoRefreshMs / 1000}s`);
+      const cfg = getConfig();
+      if (cfg.wechatDbSrcPath) {
+        setTimeout(async () => {
+          try {
+            const { ensureImageKeyAuto, getImageKeyStatus } = await import("./server/image.js");
+            if (!getImageKeyStatus().available) {
+              const found = await ensureImageKeyAuto();
+              if (found && found.key) {
+                const masked = `${found.key.slice(0, 4)}...${found.key.slice(-4)}`;
+                console.log(`Auto-detected WeChat image key (${masked}, xor=0x${found.xor_key.toString(16)})`);
+              }
+            }
+          } catch {
+            /* ignore background warmup errors */
+          }
+        }, 500).unref();
+      }
     }
   );
 
