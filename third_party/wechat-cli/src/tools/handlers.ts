@@ -222,7 +222,7 @@ export async function handleToolCall(
         }
         const lines = messages.map(m => {
           const t = new Date(m.time).toLocaleString("zh-CN");
-          const sender = m.sender || m.talker;
+          const sender = m.isSelf ? "我" : (m.sender || m.talker);
           return `[${t}] ${sender}: ${m.content}`;
         });
         return {

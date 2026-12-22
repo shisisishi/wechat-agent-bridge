@@ -14,7 +14,8 @@ export async function callAi(
     throw new Error("AI 功能未配置");
   }
 
-  const url = config.aiApiUrl.replace(/\/+$/, "") + "/chat/completions";
+  const baseUrl = config.aiApiUrl.replace(/\/+$/, "");
+  const url = baseUrl.endsWith("/chat/completions") ? baseUrl : `${baseUrl}/chat/completions`;
   const body: Record<string, unknown> = {
     model: config.aiModel || "gpt-4o-mini",
     messages,

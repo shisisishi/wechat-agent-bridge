@@ -454,7 +454,7 @@ window.manualRefresh = async function() {
         await loadMessages(state.currentSession);
       }
       renderChatPage();
-    } else {
+    } else if (state.page !== 'settings') {
       renderPage();
     }
   } catch (e) {
@@ -3164,7 +3164,7 @@ async function init() {
         renderChatPage();
       }
       if (wasAtBottom && mc) mc.scrollTop = mc.scrollHeight;
-    } else {
+    } else if (state.page !== 'settings') {
       renderPage();
     }
     if (window._sessionListScroll >= 0) {
