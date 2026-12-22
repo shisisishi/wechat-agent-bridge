@@ -472,3 +472,290 @@ def parse_hotkey_string(hotkey: str) -> tuple[int, int] | None:
         return None
     # MOD_NOREPEAT = 0x4000
     return mods | 0x4000, vk
+
+
+DESKTOP_SHORTCUT_FILES: tuple[str, ...] = (
+    "微信实时待办.lnk",
+    "微信待办小浮窗.lnk",
+)
+
+
+def _resolve_pythonw_executable(python_exe: str | None = None) -> str:
+    import sys
+
+    base = Path(python_exe or sys.executable)
+    pythonw = base.with_name("pythonw.exe")
+    return str(pythonw if pythonw.exists() else base)
+
+
+def get_desktop_dir(desktop_dir: Path | None = None) -> Path:
+    """Return the current user's Desktop directory (OneDrive-aware on Windows)."""
+    if desktop_dir is not None:
+        return Path(desktop_dir)
+    if os.name == "nt":
+        try:
+            import win32com.client  # type: ignore
+
+            shell = win32com.client.Dispatch("WScript.Shell")
+            special = str(shell.SpecialFolders("Desktop") or "").strip()
+            if special:
+                return Path(special)
+        except Exception:
+            pass
+    return Path.home() / "Desktop"
+
+
+def get_desktop_shortcut_specs(
+    project_root: Path,
+    python_exe: str | None = None,
+) -> list[dict[str, str]]:
+    """Build the canonical desktop shortcut definitions for the hybrid studio & widget."""
+    root = Path(project_root).resolve()
+    launcher = root / "launch_desktop.pyw"
+    if not launcher.exists():
+        launcher = root / "run.py"
+    target_exe = _resolve_pythonw_executable(python_exe)
+    icon_path = root / "assets" / "wechat_todo.ico"
+    icon_location = f"{icon_path},0" if icon_path.exists() else ""
+    return [
+        {
+            "id": "studio",
+            "name": "微信实时待办",
+            "filename": "微信实时待办.lnk",
+            "target_path": target_exe,
+            "arguments": f'"{launcher}" --app hybrid --mode both',
+            "working_dir": str(root),
+            "icon_location": icon_location,
+            "description": "微信 + QQ + 企微三端 AI 实时待办工作台与置顶小浮窗",
+        },
+        {
+            "id": "widget",
+            "name": "微信待办小浮窗",
+            "filename": "微信待办小浮窗.lnk",
+            "target_path": target_exe,
+            "arguments": f'"{launcher}" --app hybrid --mode widget',
+            "working_dir": str(root),
+            "icon_location": icon_location,
+            "description": "微信 + QQ + 企微三端置顶待办小浮窗",
+        },
+    ]
+
+
+def _read_shortcut_properties(lnk_path: Path) -> dict[str, str] | None:
+    if os.name != "nt" or not lnk_path.exists():
+        return None
+    try:
+        import win32com.client  # type: ignore
+
+        shell = win32com.client.Dispatch("WScript.Shell")
+        sc = shell.CreateShortCut(str(lnk_path))
+        return {
+            "target_path": str(sc.TargetPath or ""),
+            "arguments": str(sc.Arguments or ""),
+            "working_dir": str(sc.WorkingDirectory or ""),
+            "icon_location": str(sc.IconLocation or ""),
+            "description": str(sc.Description or ""),
+        }
+    except Exception:
+        pass
+    try:
+        import json
+
+        escaped = str(lnk_path).replace("'", "''")
+        ps_cmd = (
+            "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('" + escaped + "');"
+            "@{target_path=$s.TargetPath;arguments=$s.Arguments;working_dir=$s.WorkingDirectory;"
+            "icon_location=$s.IconLocation;description=$s.Description} | ConvertTo-Json -Compress"
+        )
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        out = (proc.stdout or "").strip()
+        if proc.returncode == 0 and out.startswith("{"):
+            data = json.loads(out)
+            return {k: str(data.get(k) or "") for k in ("target_path", "arguments", "working_dir", "icon_location", "description")}
+    except Exception:
+        pass
+    return None
+
+
+def _norm_win_path(path_str: str) -> str:
+    raw = (path_str or "").strip().strip('"')
+    if not raw:
+        return ""
+    return os.path.normcase(os.path.normpath(raw))
+
+
+def get_desktop_shortcuts_status(
+    project_root: Path,
+    python_exe: str | None = None,
+    desktop_dir: Path | None = None,
+) -> dict[str, object]:
+    """Inspect whether the default Windows desktop shortcuts exist and match this workspace."""
+    if os.name != "nt":
+        return {
+            "supported": False,
+            "desktop_dir": str(desktop_dir) if desktop_dir is not None else "",
+            "all_installed": False,
+            "all_valid": False,
+            "needs_repair": False,
+            "installed_count": 0,
+            "valid_count": 0,
+            "total": 0,
+            "items": [],
+        }
+    d_dir = get_desktop_dir(desktop_dir)
+    specs = get_desktop_shortcut_specs(project_root, python_exe=python_exe)
+
+    items: list[dict[str, object]] = []
+    for spec in specs:
+        lnk_path = d_dir / spec["filename"]
+        exists = lnk_path.exists()
+        issues: list[str] = []
+        props = _read_shortcut_properties(lnk_path) if exists else None
+        actual_target = props["target_path"] if props else ""
+        actual_args = props["arguments"] if props else ""
+        actual_wd = props["working_dir"] if props else ""
+        actual_icon = props["icon_location"] if props else ""
+
+        if not exists:
+            issues.append("missing")
+        elif props is None:
+            issues.append("unreadable")
+        else:
+            if not actual_target or not Path(actual_target).exists():
+                issues.append("target_missing")
+            if _norm_win_path(actual_wd) != _norm_win_path(spec["working_dir"]):
+                issues.append("workdir_mismatch")
+            if actual_args.strip().lower() != spec["arguments"].strip().lower():
+                issues.append("arguments_mismatch")
+            expected_icon_path = spec["icon_location"].split(",", 1)[0].strip()
+            actual_icon_path = actual_icon.split(",", 1)[0].strip()
+            if expected_icon_path:
+                if not actual_icon_path or _norm_win_path(actual_icon_path) != _norm_win_path(expected_icon_path):
+                    issues.append("icon_mismatch")
+
+        items.append(
+            {
+                "id": spec["id"],
+                "name": spec["name"],
+                "filename": spec["filename"],
+                "path": str(lnk_path),
+                "exists": exists,
+                "valid": exists and not issues,
+                "issues": issues,
+                "expected_target": spec["target_path"],
+                "expected_arguments": spec["arguments"],
+                "expected_working_dir": spec["working_dir"],
+                "actual_target": actual_target,
+                "actual_arguments": actual_args,
+                "actual_working_dir": actual_wd,
+                "actual_icon": actual_icon,
+            }
+        )
+
+    installed_count = sum(1 for i in items if bool(i["exists"]))
+    valid_count = sum(1 for i in items if bool(i["valid"]))
+    total = len(items)
+    all_installed = bool(items) and installed_count == total
+    all_valid = bool(items) and valid_count == total
+    return {
+        "supported": True,
+        "desktop_dir": str(d_dir),
+        "all_installed": all_installed,
+        "all_valid": all_valid,
+        "needs_repair": not all_valid,
+        "installed_count": installed_count,
+        "valid_count": valid_count,
+        "total": total,
+        "items": items,
+    }
+
+
+def _write_shortcut_powershell(lnk_path: Path, spec: dict[str, str]) -> None:
+    def _ps_q(val: str) -> str:
+        return "'" + val.replace("'", "''") + "'"
+
+    lines = [
+        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut(" + _ps_q(str(lnk_path)) + ")",
+        "$s.TargetPath = " + _ps_q(spec["target_path"]),
+        "$s.Arguments = " + _ps_q(spec["arguments"]),
+        "$s.WorkingDirectory = " + _ps_q(spec["working_dir"]),
+        "$s.Description = " + _ps_q(spec["description"]),
+    ]
+    if spec.get("icon_location"):
+        lines.append("$s.IconLocation = " + _ps_q(spec["icon_location"]))
+    lines.append("$s.Save()")
+    proc = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-Command", "; ".join(lines)],
+        capture_output=True,
+        text=True,
+        timeout=12,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout or f"exit {proc.returncode}").strip())
+
+
+def install_desktop_shortcuts(
+    project_root: Path,
+    python_exe: str | None = None,
+    desktop_dir: Path | None = None,
+) -> tuple[bool, str]:
+    """Create or repair Windows Desktop .lnk shortcuts for the Studio and Floating Widget."""
+    if os.name != "nt":
+        return False, "仅 Windows 系统支持创建桌面快捷方式（.lnk）"
+    try:
+        d_dir = get_desktop_dir(desktop_dir)
+        d_dir.mkdir(parents=True, exist_ok=True)
+        specs = get_desktop_shortcut_specs(project_root, python_exe=python_exe)
+
+        shell = None
+        try:
+            import win32com.client  # type: ignore
+
+            shell = win32com.client.Dispatch("WScript.Shell")
+        except Exception:
+            shell = None
+
+        created_names: list[str] = []
+        for spec in specs:
+            lnk_path = d_dir / spec["filename"]
+            if shell is not None:
+                sc = shell.CreateShortCut(str(lnk_path))
+                sc.TargetPath = spec["target_path"]
+                sc.Arguments = spec["arguments"]
+                sc.WorkingDirectory = spec["working_dir"]
+                sc.Description = spec["description"]
+                if spec.get("icon_location"):
+                    sc.IconLocation = spec["icon_location"]
+                sc.Save()
+            else:
+                _write_shortcut_powershell(lnk_path, spec)
+            created_names.append(spec["filename"])
+        return True, f"已创建/更新 {len(created_names)} 个桌面快捷方式到 {d_dir}：{'、'.join(created_names)}"
+    except Exception as exc:
+        return False, f"创建/更新桌面快捷方式失败：{exc}"
+
+
+def remove_desktop_shortcuts(desktop_dir: Path | None = None) -> tuple[bool, str]:
+    """Remove Windows Desktop .lnk shortcuts created by this tool."""
+    if os.name != "nt":
+        return False, "仅 Windows 系统支持移除桌面快捷方式（.lnk）"
+    try:
+        d_dir = get_desktop_dir(desktop_dir)
+        removed: list[str] = []
+        for filename in DESKTOP_SHORTCUT_FILES:
+            lnk_path = d_dir / filename
+            if lnk_path.exists():
+                lnk_path.unlink()
+                removed.append(filename)
+        if removed:
+            return True, f"已移除桌面快捷方式：{'、'.join(removed)}"
+        return True, f"桌面未检测到需移除的快捷方式（{d_dir}）"
+    except Exception as exc:
+        return False, f"移除桌面快捷方式失败：{exc}"

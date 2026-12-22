@@ -108,6 +108,7 @@ from .updater import (
     check_for_updates,
     detect_install_mode,
 )
+from .win_integration import get_desktop_shortcuts_status, install_desktop_shortcuts
 
 AI_BACKEND_OPTIONS: tuple[tuple[str, str], ...] = (
     ("ollama", "本地部署 · Ollama（离线免费）"),
@@ -3649,6 +3650,13 @@ class DesktopMainWindow(QMainWindow):
         self._upd_web_btn.clicked.connect(self._open_release_page)
         act.addWidget(self._upd_web_btn)
 
+        self._upd_shortcut_btn = QPushButton("创建/更新桌面快捷方式")
+        self._upd_shortcut_btn.setToolTip("在 Windows 桌面创建或修复「微信实时待办」与「微信待办小浮窗」快捷方式")
+        self._upd_shortcut_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._upd_shortcut_btn.setVisible(os.name == "nt")
+        self._upd_shortcut_btn.clicked.connect(self._on_install_desktop_shortcuts)
+        act.addWidget(self._upd_shortcut_btn)
+
         self._upd_check_btn = QPushButton("检查更新")
         self._upd_check_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._upd_check_btn.clicked.connect(self.start_check_updates)
@@ -4335,13 +4343,27 @@ class DesktopMainWindow(QMainWindow):
         ok = bool(res.get("ok"))
         msg = str(res.get("message") or ("更新成功，请重启软件生效。" if ok else "更新失败")).strip()
         if ok:
-            self._upd_status_lbl.setText(f"更新完成：{msg}（重启软件即可体验新版本）")
+            shortcut_note = ""
+            if os.name == "nt":
+                try:
+                    sc_status = get_desktop_shortcuts_status(PROJECT_ROOT, sys.executable)
+                    if sc_status.get("needs_repair") or sc_status.get("all_installed"):
+                        sc_ok, _sc_msg = install_desktop_shortcuts(PROJECT_ROOT, sys.executable)
+                        if sc_ok:
+                            shortcut_note = "，已同步更新桌面快捷方式"
+                except Exception:
+                    pass
+            self._upd_status_lbl.setText(f"更新完成：{msg}{shortcut_note}（重启软件即可体验新版本）")
             self._upd_apply_btn.setEnabled(False)
             self._update_banner.setVisible(False)
         else:
             self._upd_status_lbl.setText(f"更新未完成：{msg}")
             if self._latest_update_info and self._latest_update_info.get("has_update"):
                 self._upd_apply_btn.setEnabled(True)
+
+    def _on_install_desktop_shortcuts(self) -> None:
+        ok, msg = install_desktop_shortcuts(PROJECT_ROOT, sys.executable)
+        self._upd_status_lbl.setText(f"桌面快捷方式：{'✅ ' if ok else '⚠️ '}{msg}")
 
     def _open_release_page(self) -> None:
         url = str((self._latest_update_info or {}).get("release_url") or f"{REPO_WEB_URL}/releases").strip()

@@ -212,7 +212,8 @@ python run.py --app hybrid --mode both
 | `启动_微信QQ混合待办.bat` / `启动_桌面待办软件与浮窗.bat` | 兼容旧习惯的一键静默启动脚本 |
 | `python run.py --app wechat --mode both` | 仅启动 **纯微信** 待办工作台 + 浮窗 |
 | `启动_仅桌面待办小浮窗.bat` / `python run.py --mode widget` | 仅启动轻量透明置顶小浮窗（`--mode desktop` / `--mode pill` 同理） |
-| `检查更新并一键更新.bat` / `python run.py --check-update` / `--update` | 检测 GitHub 最新版本并安全一键更新（保留个人配置与数据库） |
+| `检查更新并一键更新.bat` / `python run.py --check-update` / `--update` | 检测 GitHub 最新版本并安全一键更新（保留个人配置与数据库，并自动同步桌面快捷方式） |
+| `创建或更新桌面快捷方式.bat` / `python run.py --install-shortcuts` | 在 Windows 桌面一键创建或修复「微信实时待办」「微信待办小浮窗」无黑框快捷方式（可用 `--remove-shortcuts` 移除） |
 | `python run.py --detect` | 一键自检微信 4.x、QQNT、企业微信、MCP 与本机 AI Agent 状态 |
 | `启动_离线AI自动巡检.bat` | 启动后台定时巡检（自动提炼新群聊待办） |
 | `启动_微信统计Web面板.bat` | 打开本地 `http://127.0.0.1:5200` 微信统计与导出面板 |

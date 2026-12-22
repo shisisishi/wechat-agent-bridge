@@ -1,4 +1,4 @@
-"""CLI & GUI entry point for WeChat + QQ + WeCom 3-in-1 Agent Bridge (v3.2.0)."""
+"""CLI & GUI entry point for WeChat + QQ + WeCom 3-in-1 Agent Bridge."""
 
 from __future__ import annotations
 
@@ -23,9 +23,11 @@ def _supports_app_arg(fn: object) -> bool:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from bridge import __version__ as bridge_version
+
     parser = argparse.ArgumentParser(
         prog="wechat-agent-bridge",
-        description="微信 + QQ + 企业微信（WeCom）三端融合 AI 待办与本地只读桥接工具（v3.2.0，支持 GitHub 一键安全更新）",
+        description=f"微信 + QQ + 企业微信（WeCom）三端融合 AI 待办与本地只读桥接工具（v{bridge_version}，支持 GitHub 一键安全更新）",
     )
     parser.add_argument(
         "--app",
@@ -114,7 +116,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         dest="as_json",
-        help="配合 --check-update / --update 使用：输出 JSON 格式结果",
+        help="配合 --check-update / --update / --install-shortcuts / --remove-shortcuts 使用：输出 JSON 格式结果",
+    )
+    parser.add_argument(
+        "--install-shortcuts",
+        action="store_true",
+        help="在 Windows 桌面创建或更新快捷方式（微信实时待办 / 微信待办小浮窗，免黑框一键启动）",
+    )
+    parser.add_argument(
+        "--remove-shortcuts",
+        action="store_true",
+        help="移除由本工具创建的 Windows 桌面快捷方式",
     )
     parser.add_argument(
         "--setup-mcp",
@@ -189,6 +201,27 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[{tag}] {res.get('message', '')}")
         return 0 if res.get("ok") else 1
 
+    if args.install_shortcuts:
+        from bridge.win_integration import get_desktop_shortcuts_status, install_desktop_shortcuts
+
+        ok, msg = install_desktop_shortcuts(PROJECT_ROOT, sys.executable)
+        status = get_desktop_shortcuts_status(PROJECT_ROOT, sys.executable)
+        if args.as_json:
+            print(json.dumps({"ok": ok, "message": msg, "status": status}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[{'OK' if ok else 'ERR'}] {msg}")
+        return 0 if ok else 1
+
+    if args.remove_shortcuts:
+        from bridge.win_integration import remove_desktop_shortcuts
+
+        ok, msg = remove_desktop_shortcuts()
+        if args.as_json:
+            print(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[{'OK' if ok else 'ERR'}] {msg}")
+        return 0 if ok else 1
+
     if args.setup_mcp:
         from bridge.wechat_db_client import WeChatCLIService, install_mcp_client
 
@@ -220,7 +253,11 @@ def main(argv: list[str] | None = None) -> int:
         from bridge.agents.detector import detect_local_targets, detect_wechat_environment
         from bridge.updater import detect_install_mode
         from bridge.wechat_db_client import WeChatCLIService, detect_wechat_db_paths, get_mcp_clients_status
-        from bridge.win_integration import get_share_target_status, is_sendto_installed
+        from bridge.win_integration import (
+            get_desktop_shortcuts_status,
+            get_share_target_status,
+            is_sendto_installed,
+        )
 
         try:
             from qq_todo import __version__ as qq_version
@@ -275,6 +312,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  [{'INSTALLED' if info['installed'] else 'NOT SET  '}] {cid:<12} -> {info['config_path']}")
         print(f"ShareTarget MSIX: installed={st['installed']}, developer_mode={st['developer_mode']}")
         print(f"Explorer SendTo: installed={is_sendto_installed()}")
+        sc_st = get_desktop_shortcuts_status(PROJECT_ROOT, sys.executable)
+        if sc_st.get("supported"):
+            sc_items = sc_st.get("items") or []
+            valid_cnt = sum(1 for item in sc_items if isinstance(item, dict) and item.get("valid"))
+            print(
+                f"Desktop shortcuts: valid={valid_cnt}/{len(sc_items)} "
+                f"(dir={sc_st.get('desktop_dir', '')})"
+            )
+            for item in sc_items:
+                if isinstance(item, dict):
+                    state = "OK     " if item.get("valid") else "REPAIR "
+                    issues = ", ".join(item.get("issues") or []) or "ok"
+                    print(f"  [{state}] {item.get('filename', '')} ({issues})")
+        else:
+            print("Desktop shortcuts: unsupported on current OS")
         print("Detected local targets:")
         for t in detect_local_targets():
             state = "ENABLED " if t.enabled else "DISABLED"

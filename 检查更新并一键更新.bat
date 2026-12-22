@@ -16,6 +16,11 @@ if /i not "%DO_UPD%"=="Y" (
 echo.
 echo 正在拉取并应用更新...
 python "%~dp0run.py" --update
+if not errorlevel 1 (
+    echo.
+    echo 正在同步桌面快捷方式...
+    python "%~dp0run.py" --install-shortcuts
+)
 echo.
 set /p DO_PIP=如需同步 Python 依赖（pip install -r requirements.txt），请输入 Y 回车（直接回车跳过）: 
 if /i "%DO_PIP%"=="Y" (

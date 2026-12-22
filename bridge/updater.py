@@ -188,12 +188,32 @@ def _http_get_json(url: str, timeout: float = 8.0) -> tuple[int, Any, str]:
         return 0, None, str(exc)
 
 
+def _sanitized_git_env() -> dict[str, str]:
+    env = os.environ.copy()
+    raw_count = env.get("GIT_CONFIG_COUNT")
+    if raw_count is not None:
+        try:
+            count = int(raw_count)
+        except ValueError:
+            count = -1
+        broken = count < 0 or any(
+            not env.get(f"GIT_CONFIG_KEY_{i}") or env.get(f"GIT_CONFIG_VALUE_{i}", "") == ""
+            for i in range(max(count, 0))
+        )
+        if broken:
+            for key in list(env.keys()):
+                if key == "GIT_CONFIG_COUNT" or key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
+                    env.pop(key, None)
+    return env
+
+
 def _run_git(project_root: Path, args: list[str], timeout: float = 30.0) -> tuple[int, str, str]:
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     try:
         proc = subprocess.run(
             ["git", *args],
             cwd=str(project_root),
+            env=_sanitized_git_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",

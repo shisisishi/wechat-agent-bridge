@@ -169,6 +169,10 @@ cd ..\..
 
 # 3. Launch v3.2 3-in-1 Hybrid Studio + Floating Widget
 python run.py --app hybrid --mode both
+
+# 4. (Windows, optional) Create or update Desktop shortcuts for one-click windowless launch
+python run.py --install-shortcuts
+# Or double-click 创建或更新桌面快捷方式.bat (remove anytime with --remove-shortcuts)
 ```
 
 ### Run Automated Tests
