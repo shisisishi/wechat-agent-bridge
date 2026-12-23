@@ -13,22 +13,51 @@ async function getSqlJs() {
   return SQL;
 }
 
-const connectionCache = new Map<string, Database>();
+interface CachedConnection {
+  db: Database;
+  mtimeMs: number;
+}
+
+const connectionCache = new Map<string, CachedConnection>();
 
 export async function getConnection(dbPath: string): Promise<Database> {
+  let mtimeMs = 0;
+  try {
+    mtimeMs = fs.statSync(dbPath).mtimeMs;
+  } catch {
+    mtimeMs = 0;
+  }
+
   const cached = connectionCache.get(dbPath);
-  if (cached) return cached;
+  if (cached && cached.mtimeMs === mtimeMs) {
+    try {
+      cached.db.exec("SELECT 1");
+      return cached.db;
+    } catch {
+      try {
+        cached.db.close();
+      } catch { /* ignore */ }
+      connectionCache.delete(dbPath);
+    }
+  } else if (cached) {
+    try {
+      cached.db.close();
+    } catch { /* ignore */ }
+    connectionCache.delete(dbPath);
+  }
 
   const SQL = await getSqlJs();
   const buffer = fs.readFileSync(dbPath);
   const db = new SQL.Database(buffer);
-  connectionCache.set(dbPath, db);
+  connectionCache.set(dbPath, { db, mtimeMs });
   return db;
 }
 
 export function closeAll() {
-  for (const db of connectionCache.values()) {
-    db.close();
+  for (const entry of connectionCache.values()) {
+    try {
+      entry.db.close();
+    } catch { /* ignore */ }
   }
   connectionCache.clear();
 }

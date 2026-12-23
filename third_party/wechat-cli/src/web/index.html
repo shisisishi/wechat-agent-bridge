@@ -77,7 +77,27 @@ const mainContent = () => $('#mainContent');
 
 async function api(path, opts = {}) {
   const res = await fetch(API + path, opts);
-  if (!res.ok) throw new Error(`API Error ${res.status}`);
+  if (!res.ok) {
+    let detail = `API Error ${res.status}`;
+    try {
+      const raw = await res.text();
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+            detail = parsed.error.trim();
+          } else if (parsed && typeof parsed.message === 'string' && parsed.message.trim()) {
+            detail = parsed.message.trim();
+          } else {
+            detail = `${detail}: ${raw.slice(0, 160)}`;
+          }
+        } catch {
+          detail = `${detail}: ${raw.slice(0, 160)}`;
+        }
+      }
+    } catch {}
+    throw new Error(detail);
+  }
   return res.json();
 }
 

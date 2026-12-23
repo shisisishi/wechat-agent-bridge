@@ -8,7 +8,9 @@ import type { Message } from "../db/models.js";
 import type { Database } from "sql.js";
 import {
   findMsgTable,
+  hasRealSenderIdColumn,
   listMsgTables,
+  loadSenderMapping,
   parseMessageRow,
   resolveSenderNames,
   md5,
@@ -158,8 +160,10 @@ async function queryMessages(
 ): Promise<Message[]> {
   const order = reverse ? "DESC" : "ASC";
   const where = buildWhereClause(keyword, startTime, endTime);
+  const realSenderExpr = hasRealSenderIdColumn(db, tableName) ? "real_sender_id" : "NULL AS real_sender_id";
+  const senderMapping = loadSenderMapping(db);
 
-  const sql = `SELECT sort_seq, create_time, local_type, message_content, compress_content, status, source, packed_info_data
+  const sql = `SELECT sort_seq, create_time, local_type, message_content, compress_content, status, source, packed_info_data, ${realSenderExpr}
          FROM "${tableName}" ${where.clause}
          ORDER BY sort_seq ${order}
          LIMIT ? OFFSET ?`;
@@ -169,7 +173,7 @@ async function queryMessages(
     if (rows.length === 0) return [];
 
     const messages = await Promise.all(rows[0].values.map((row: unknown[]) =>
-      parseMessageRow(row, talker)
+      parseMessageRow(row, talker, { senderMapping })
     ));
     if (reverse) messages.reverse();
     return messages;
@@ -214,7 +218,9 @@ async function searchInTable(
   limit: number,
   offset: number
 ): Promise<Message[]> {
-  const sql = `SELECT sort_seq, create_time, local_type, message_content, compress_content, status, source, packed_info_data
+  const realSenderExpr = hasRealSenderIdColumn(db, tableName) ? "real_sender_id" : "NULL AS real_sender_id";
+  const senderMapping = loadSenderMapping(db);
+  const sql = `SELECT sort_seq, create_time, local_type, message_content, compress_content, status, source, packed_info_data, ${realSenderExpr}
                FROM "${tableName}"
                WHERE message_content LIKE ?
                ORDER BY sort_seq ASC
@@ -225,7 +231,7 @@ async function searchInTable(
     if (rows.length === 0) return [];
 
     return await Promise.all(rows[0].values.map((row: unknown[]) =>
-      parseMessageRow(row, talker)
+      parseMessageRow(row, talker, { senderMapping })
     ));
   } catch {
     return [];
@@ -273,8 +279,10 @@ async function searchInTableAdvanced(
   }
 
   const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+  const realSenderExpr = hasRealSenderIdColumn(db, tableName) ? "real_sender_id" : "NULL AS real_sender_id";
+  const senderMapping = loadSenderMapping(db);
 
-  const sql = `SELECT sort_seq, create_time, local_type, message_content, compress_content, status, source, packed_info_data
+  const sql = `SELECT sort_seq, create_time, local_type, message_content, compress_content, status, source, packed_info_data, ${realSenderExpr}
                FROM "${tableName}"
                ${where}
                ORDER BY sort_seq ASC
@@ -285,7 +293,7 @@ async function searchInTableAdvanced(
     if (rows.length === 0) return [];
 
     const msgs = await Promise.all(rows[0].values.map((row: unknown[]) =>
-      parseMessageRow(row, talker)
+      parseMessageRow(row, talker, { senderMapping })
     ));
 
     if (filters?.sender) {
@@ -314,11 +322,13 @@ export async function getTimeline(
 
   for (const shard of shards) {
     const db = await getConnection(shard.filePath);
+    const senderMapping = loadSenderMapping(db);
     const tables = listMsgTables(db);
     for (const table of tables) {
       try {
+        const realSenderExpr = hasRealSenderIdColumn(db, table) ? "real_sender_id" : "NULL AS real_sender_id";
         const rows = db.exec(
-          `SELECT sort_seq, create_time, local_type, message_content, compress_content, status, source, packed_info_data
+          `SELECT sort_seq, create_time, local_type, message_content, compress_content, status, source, packed_info_data, ${realSenderExpr}
            FROM "${table}"
            WHERE create_time >= ? AND create_time <= ?
            ORDER BY create_time ASC
@@ -331,7 +341,7 @@ export async function getTimeline(
         const entry = talkers.find(([, idx]) => idx === tableIdx);
         const talker = entry ? entry[0] : table;
         for (const row of rows[0].values) {
-          const msg = await parseMessageRow(row as unknown[], talker);
+          const msg = await parseMessageRow(row as unknown[], talker, { senderMapping });
           msg.talker = talker;
           all.push(msg);
         }

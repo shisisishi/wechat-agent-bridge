@@ -2,7 +2,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { decodeMessageContent } from "../db/codec.js";
 import { loadContactMap } from "../db/query-contacts.js";
-import { getConfig } from "../config.js";
+import { getConfigSafe } from "../config.js";
 import { findRecalledMessage } from "./recall-store.js";
 import type { Message } from "../db/models.js";
 import type { Database } from "sql.js";
@@ -52,9 +52,110 @@ export function listMsgTables(db: Database): string[] {
   return rows[0].values.flat().map(String);
 }
 
+export interface SenderMappingContext {
+  idToUsername: Map<number, string>;
+  selfWxid?: string;
+}
+
+export function loadSenderMapping(db: Database, selfWxid?: string): SenderMappingContext {
+  const idToUsername = new Map<number, string>();
+  try {
+    const infoRows = db.exec("PRAGMA table_info(Name2Id)");
+    const cols = infoRows.length > 0 ? infoRows[0].values.map((r) => String(r[1])) : [];
+    if (cols.includes("user_name")) {
+      const idCol = cols.includes("id") ? "id" : "rowid";
+      const rows = db.exec(`SELECT ${idCol}, user_name FROM Name2Id`);
+      if (rows.length > 0) {
+        for (const r of rows[0].values) {
+          const id = Number(r[0]);
+          const uname = String(r[1] || "").trim();
+          if (Number.isFinite(id) && uname) {
+            idToUsername.set(id, uname);
+          }
+        }
+      }
+    }
+  } catch {
+    // Name2Id table may not exist in legacy/synthetic DBs
+  }
+
+  const resolvedSelf = (selfWxid ?? getConfigSafe().selfWxid ?? "").trim();
+  return {
+    idToUsername,
+    selfWxid: resolvedSelf || undefined,
+  };
+}
+
+export function hasRealSenderIdColumn(db: Database, tableName: string): boolean {
+  try {
+    const info = db.exec(`PRAGMA table_info("${tableName}")`);
+    if (info.length > 0) {
+      return info[0].values.some((r) => String(r[1]) === "real_sender_id");
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+export function resolveSenderAttribution(params: {
+  status: number;
+  defaultTalker: string;
+  localType?: number;
+  realSenderId?: number | null;
+  senderMapping?: SenderMappingContext;
+  parsedChatRoomSender?: string;
+}): { isSelf: boolean; mappedSender?: string; usedMapping: boolean } {
+  const {
+    status,
+    defaultTalker,
+    localType = 1,
+    realSenderId,
+    senderMapping,
+    parsedChatRoomSender,
+  } = params;
+  const isChatRoom = defaultTalker.endsWith("@chatroom");
+  const selfWxid = senderMapping?.selfWxid?.trim() || "";
+  const mappedSender =
+    realSenderId != null && senderMapping
+      ? senderMapping.idToUsername.get(realSenderId)
+      : undefined;
+
+  if (mappedSender) {
+    if (selfWxid) {
+      return {
+        isSelf: mappedSender === selfWxid,
+        mappedSender,
+        usedMapping: true,
+      };
+    }
+    if (!isChatRoom && localType !== 10000) {
+      if (mappedSender === defaultTalker) {
+        return { isSelf: false, mappedSender, usedMapping: true };
+      }
+      return { isSelf: true, mappedSender, usedMapping: true };
+    }
+  }
+
+  if (isChatRoom && parsedChatRoomSender && selfWxid) {
+    return {
+      isSelf: parsedChatRoomSender === selfWxid,
+      mappedSender: parsedChatRoomSender,
+      usedMapping: true,
+    };
+  }
+
+  return {
+    isSelf: status === 2,
+    mappedSender,
+    usedMapping: false,
+  };
+}
+
 export async function parseMessageRow(
   row: unknown[],
-  defaultTalker: string
+  defaultTalker: string,
+  options?: { senderMapping?: SenderMappingContext }
 ): Promise<Message> {
   const seq = Number(row[0]) || 0;
   const createTime = Number(row[1]) || 0;
@@ -64,6 +165,7 @@ export async function parseMessageRow(
   const compressContent = row[4];
   const status = Number(row[5]) || 0;
   const packedInfoRaw = row[7];
+  const realSenderId = row.length > 8 && row[8] != null ? Number(row[8]) : null;
 
   let rawText = "";
   if (rawContent instanceof Uint8Array || Buffer.isBuffer(rawContent)) {
@@ -74,20 +176,33 @@ export async function parseMessageRow(
 
   const isChatRoom = defaultTalker.endsWith("@chatroom");
   const source = row[6];
-  let sender = "";
-  let isSelf = status === 2;
+  let parsedChatRoomSender = "";
   let content = rawText;
 
   if (isChatRoom && rawText) {
     const colonIdx = rawText.indexOf(":\n");
     if (colonIdx > 0 && colonIdx < 60) {
-      sender = rawText.substring(0, colonIdx);
+      parsedChatRoomSender = rawText.substring(0, colonIdx);
       content = rawText.substring(colonIdx + 2);
     } else if (localType !== 10000) {
       if (source && typeof source === "string" && source.startsWith("wxid_")) {
-        sender = source;
+        parsedChatRoomSender = source;
       }
     }
+  }
+
+  const attribution = resolveSenderAttribution({
+    status,
+    defaultTalker,
+    localType,
+    realSenderId,
+    senderMapping: options?.senderMapping,
+    parsedChatRoomSender,
+  });
+  const isSelf = attribution.isSelf;
+  let sender = "";
+  if (isChatRoom) {
+    sender = parsedChatRoomSender || (!isSelf && localType !== 10000 ? attribution.mappedSender || "" : "");
   } else {
     sender = isSelf ? "" : defaultTalker;
   }
@@ -240,7 +355,7 @@ export function clearSelfCache() {
 export function getSelfAvatar() { return selfAvatarCache; }
 
 export async function resolveSenderNames(dataDir: string, messages: Message[]): Promise<void> {
-  const config = getConfig();
+  const config = getConfigSafe();
   const wxids = new Set<string>();
   for (const m of messages) {
     if (m.sender && m.sender.startsWith("wxid_")) wxids.add(m.sender);

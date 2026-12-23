@@ -26,7 +26,7 @@ import {
   convertWxgfToJpg,
 } from "./image.js";
 import { doRefresh } from "./refresh.js";
-import { callAi, isAiEnabled, extractAiJson } from "./ai.js";
+import { callAi, isAiEnabled, extractAiJson, sanitizeAiErrorText } from "./ai.js";
 import { addBookmark, removeBookmark, getBookmarks, isBookmarked } from "../db/bookmark-store.js";
 import { getWxFavorites, getFavoriteTypeLabel } from "../db/query-favorites.js";
 import { getEmojis } from "../db/query-emoji.js";
@@ -358,7 +358,7 @@ app.get("/api/export", async (c) => {
   if (format === "txt") {
     const lines = messages.map(m => {
       const t = new Date(m.time).toLocaleString("zh-CN");
-      const sender = m.sender || m.talker;
+      const sender = m.isSelf ? "我" : (m.sender || m.talker);
       return `[${t}] ${sender}: ${m.content}`;
     });
     return c.text(lines.join("\n"), 200, {
@@ -387,7 +387,7 @@ export function buildExportHtml(talker: string, messages: import("../db/models.j
   };
   const rows = messages.map(m => {
     const t = new Date(m.time).toLocaleString("zh-CN");
-    const sender = m.sender || m.talker;
+    const sender = m.isSelf ? "我" : (m.sender || m.talker);
     const cls = m.isSelf ? "self" : "other";
     const typeTag = typeLabels[m.type] || "";
     const content = escHtml(m.content);
@@ -1081,13 +1081,14 @@ app.post("/api/ai/sentiment", async (c) => {
     const result = await callAi([
       { role: "system", content: "你是聊天情感分析专家。分析以下聊天记录的整体情感倾向。返回JSON格式：{\"overall\":\"积极/消极/中性\",\"score\":0.8,\"summary\":\"简短中文描述\",\"keywords\":[\"关键词1\",\"关键词2\"]}。只返回JSON，不要其他内容。" },
       { role: "user", content: textMessages }
-    ], { temperature: 0.3, maxTokens: 300, thinking: false });
+    ], { temperature: 0.3, maxTokens: 300 });
 
     const parsed = extractAiJson(result) || {};
 
     return c.json(parsed);
   } catch (e: unknown) {
-    return c.json({ error: (e as Error).message }, 500);
+    const msg = sanitizeAiErrorText(e instanceof Error ? e.message : String(e), getConfig().aiApiKey);
+    return c.json({ error: msg || "情感分析失败" }, 500);
   }
 });
 
@@ -1120,7 +1121,7 @@ app.post("/api/ai/sentiment-trend", async (c) => {
         const result = await callAi([
           { role: "system", content: "分析以下聊天片段的情感倾向。返回JSON：{\"score\":0.8,\"label\":\"积极\"}。score范围-1到1，-1最消极，1最积极，0中性。只返回JSON。" },
           { role: "user", content: batchText }
-        ], { temperature: 0.3, maxTokens: 100, thinking: false });
+        ], { temperature: 0.3, maxTokens: 100 });
         const p = extractAiJson<{ score?: number; label?: string }>(result);
         if (p && typeof p.score === 'number') {
           results.push({ time: midTime, score: p.score, label: p.label || (p.score > 0.2 ? '积极' : p.score < -0.2 ? '消极' : '中性') });
@@ -1135,7 +1136,8 @@ app.post("/api/ai/sentiment-trend", async (c) => {
     results.sort((a, b) => a.time.localeCompare(b.time));
     return c.json({ points: results });
   } catch (e: unknown) {
-    return c.json({ error: (e as Error).message }, 500);
+    const msg = sanitizeAiErrorText(e instanceof Error ? e.message : String(e), getConfig().aiApiKey);
+    return c.json({ error: msg || "情感趋势分析失败" }, 500);
   }
 });
 
@@ -1149,7 +1151,7 @@ app.post("/api/ai/smart-search", async (c) => {
     const aiResult = await callAi([
       { role: "system", content: "你是微信聊天记录搜索助手。用户输入自然语言描述，你提取出搜索关键词。只返回一个JSON数组，包含2-5个关键词字符串，不要其他内容。示例：用户说\"上个月和小王讨论旅游的事情\"，你返回 [\"小王\",\"旅游\"]" },
       { role: "user", content: query }
-    ], { temperature: 0.3, maxTokens: 200, thinking: false });
+    ], { temperature: 0.3, maxTokens: 200 });
 
     let keywords: string[] = [];
     try {
@@ -1163,7 +1165,8 @@ app.post("/api/ai/smart-search", async (c) => {
     const results = await searchMessages(config.dataDir, keywords.join(" "), 30, 0, {});
     return c.json({ keywords, results });
   } catch (e: unknown) {
-    return c.json({ error: (e as Error).message }, 500);
+    const msg = sanitizeAiErrorText(e instanceof Error ? e.message : String(e), getConfig().aiApiKey);
+    return c.json({ error: msg || "智能搜索失败" }, 500);
   }
 });
 

@@ -99,3 +99,7 @@ export function getConfig(): AppConfig {
   }
   return _config;
 }
+
+export function getConfigSafe(): Partial<AppConfig> {
+  return _config ?? {};
+}

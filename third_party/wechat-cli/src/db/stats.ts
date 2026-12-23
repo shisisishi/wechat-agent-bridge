@@ -11,6 +11,9 @@ import {
   md5,
   findMsgTable,
   extractWords,
+  hasRealSenderIdColumn,
+  loadSenderMapping,
+  resolveSenderAttribution,
 } from "./message-parser.js";
 
 export interface GlobalStats {
@@ -220,7 +223,8 @@ export interface ChatStats {
 
 export async function getChatStats(
   dataDir: string,
-  talker: string
+  talker: string,
+  selfWxid?: string
 ): Promise<ChatStats | null> {
   const shards = await getShards(dataDir);
   const start = new Date(2010, 0, 1);
@@ -303,40 +307,75 @@ export async function getChatStats(
       }
     }
 
-    const myCount = db.exec(
-      `SELECT COUNT(*) FROM "${tableName}" WHERE status = 2`
-    );
-    if (myCount.length > 0) myMessages += Number(myCount[0].values[0][0]);
-
-    const theirCount = db.exec(
-      `SELECT COUNT(*) FROM "${tableName}" WHERE status != 2`
-    );
-    if (theirCount.length > 0) theirMessages += Number(theirCount[0].values[0][0]);
-
+    const senderMapping = loadSenderMapping(db, selfWxid);
+    const hasRealSender = hasRealSenderIdColumn(db, tableName);
     const isGroup = talker.endsWith("@chatroom");
-    if (isGroup) {
-      const senderRows = db.exec(
-        `SELECT message_content, status FROM "${tableName}" LIMIT 50000`
-      );
-      if (senderRows.length > 0) {
-        for (const r of senderRows[0].values) {
-          const raw = r[0];
-          const status = Number(r[1]);
+    const realSenderExpr = hasRealSender ? "real_sender_id" : "NULL AS real_sender_id";
+    const msgContentExpr = isGroup ? ", message_content" : "";
+    const attrRows = db.exec(
+      `SELECT ${realSenderExpr}, status, (local_type & 0xFFFF) AS mt, create_time${msgContentExpr} FROM "${tableName}" ORDER BY create_time ASC`
+    );
+    const replyTypes = new Set([1, 3, 34, 43, 47, 49]);
+    if (attrRows.length > 0) {
+      let groupRowIdx = 0;
+      for (const r of attrRows[0].values) {
+        const realSenderId = r[0] != null ? Number(r[0]) : null;
+        const status = Number(r[1]) || 0;
+        const mt = Number(r[2]) || 0;
+        const time = Number(r[3]) || 0;
+        let parsedGroupSender = "";
+        if (isGroup && groupRowIdx < 50000) {
+          const raw = r[4];
           let text = "";
           if (raw instanceof Uint8Array || Buffer.isBuffer(raw)) {
             text = await decodeMessageContent(Buffer.from(raw));
           } else if (raw != null) {
             text = String(raw);
           }
-          if (!text) continue;
-          if (status === 2) continue;
-          const split = text.split(":\n", 2);
-          if (split.length === 2) {
-            const snd = split[0];
-            if (snd && snd.length < 60 && /^[\w@.]+$/.test(snd)) {
-              senderCounts[snd] = (senderCounts[snd] || 0) + 1;
+          if (text) {
+            const split = text.split(":\n", 2);
+            if (split.length === 2 && split[0] && split[0].length < 60 && /^[\w@.]+$/.test(split[0])) {
+              parsedGroupSender = split[0];
             }
           }
+        }
+
+        const attribution = resolveSenderAttribution({
+          status,
+          defaultTalker: talker,
+          localType: mt,
+          realSenderId,
+          senderMapping,
+          parsedChatRoomSender: parsedGroupSender,
+        });
+        const isSelf = attribution.isSelf;
+        if (isSelf) {
+          myMessages += 1;
+        } else {
+          theirMessages += 1;
+        }
+
+        if (isGroup && groupRowIdx < 50000 && !isSelf) {
+          const snd = parsedGroupSender || attribution.mappedSender || "";
+          if (snd && snd.length < 60 && /^[\w@.]+$/.test(snd)) {
+            senderCounts[snd] = (senderCounts[snd] || 0) + 1;
+          }
+        }
+        groupRowIdx += 1;
+
+        if (replyTypes.has(mt)) {
+          const sender = isSelf ? "self" : "other";
+          if (prevSender && prevSender !== sender && lastTimeBySender[prevSender]) {
+            const interval = time - lastTimeBySender[prevSender];
+            if (interval > 0 && interval < 3600) {
+              replyIntervals.push({
+                myReplyTime: isSelf ? interval : 0,
+                theirReplyTime: !isSelf ? interval : 0,
+              });
+            }
+          }
+          lastTimeBySender[sender] = time;
+          prevSender = sender;
         }
       }
     }
@@ -350,28 +389,6 @@ export async function getChatStats(
         for (const w of extractWords(text)) {
           wordCounts[w] = (wordCounts[w] || 0) + 1;
         }
-      }
-    }
-
-    const replyRows = db.exec(
-      `SELECT status, create_time FROM "${tableName}" WHERE (local_type & 0xFFFF) IN (1,3,34,43,47,49) ORDER BY create_time ASC`
-    );
-    if (replyRows.length > 0) {
-      for (const r of replyRows[0].values) {
-        const isSelf = Number(r[0]) === 2;
-        const time = Number(r[1]);
-        const sender = isSelf ? "self" : "other";
-        if (prevSender && prevSender !== sender && lastTimeBySender[prevSender]) {
-          const interval = time - lastTimeBySender[prevSender];
-          if (interval > 0 && interval < 3600) {
-            replyIntervals.push({
-              myReplyTime: isSelf ? interval : 0,
-              theirReplyTime: !isSelf ? interval : 0,
-            });
-          }
-        }
-        lastTimeBySender[sender] = time;
-        prevSender = sender;
       }
     }
   }

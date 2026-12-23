@@ -5,39 +5,83 @@ export interface AiChatMessage {
   content: string;
 }
 
+const VERSION_OR_SUBPATH_RE = /\/(?:v\d+(?:beta)?(?:\/openai)?|openai)$/i;
+
+export function maskSecretToken(token: string): string {
+  const raw = (token || "").trim();
+  if (!raw) return "";
+  if (raw.length <= 4) return "***";
+  if (raw.length <= 8) return `${raw.slice(0, 2)}***${raw.slice(-1)}`;
+  return `${raw.slice(0, 5)}***${raw.slice(-2)}`;
+}
+
+export function sanitizeAiErrorText(text: string, apiKey = ""): string {
+  let cleaned = String(text || "");
+  const secret = String(apiKey || "").trim();
+  if (secret) {
+    cleaned = cleaned.split(secret).join(maskSecretToken(secret));
+  }
+  cleaned = cleaned.replace(/(Bearer\s+)([A-Za-z0-9._\-]{6,})/gi, (_m, prefix, tok) => {
+    return `${prefix}${maskSecretToken(tok)}`;
+  });
+  cleaned = cleaned.replace(/\b(sk-[A-Za-z0-9._\-]{6,})\b/g, (tok) => maskSecretToken(tok));
+  return cleaned.replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
+export function normalizeAiChatUrl(rawUrl: string): string {
+  let url = String(rawUrl || "").trim().replace(/\/+$/, "");
+  if (!url) return "";
+  if (url.toLowerCase().endsWith("/chat/completions")) {
+    return url;
+  }
+  let keepRoot = false;
+  if (url.toLowerCase().endsWith("/models")) {
+    url = url.slice(0, -"/models".length).replace(/\/+$/, "");
+    keepRoot = true;
+  }
+  if (!url) return "";
+  if (keepRoot || VERSION_OR_SUBPATH_RE.test(url)) {
+    return `${url}/chat/completions`;
+  }
+  return `${url}/v1/chat/completions`;
+}
+
 export async function callAi(
   messages: AiChatMessage[],
-  options?: { temperature?: number; maxTokens?: number; thinking?: boolean }
+  options?: { temperature?: number; maxTokens?: number }
 ): Promise<string> {
   const config = getConfig();
   if (!config.aiEnabled || !config.aiApiUrl || !config.aiApiKey) {
     throw new Error("AI 功能未配置");
   }
 
-  const baseUrl = config.aiApiUrl.replace(/\/+$/, "");
-  const url = baseUrl.endsWith("/chat/completions") ? baseUrl : `${baseUrl}/chat/completions`;
+  const url = normalizeAiChatUrl(config.aiApiUrl);
   const body: Record<string, unknown> = {
     model: config.aiModel || "gpt-4o-mini",
     messages,
     temperature: options?.temperature ?? 0.7,
     max_tokens: options?.maxTokens ?? 2000,
   };
-  if (options?.thinking === false) {
-    body.thinking = { type: "disabled" };
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${config.aiApiKey}`,
+      },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    const detail = sanitizeAiErrorText(err instanceof Error ? err.message : String(err), config.aiApiKey);
+    throw new Error(`AI 请求失败: ${detail || "网络异常"}`);
   }
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${config.aiApiKey}`,
-    },
-    body: JSON.stringify(body),
-  });
-
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`AI API 错误 ${res.status}: ${text.substring(0, 200)}`);
+    const rawText = await res.text();
+    const safeText = sanitizeAiErrorText(rawText, config.aiApiKey);
+    throw new Error(safeText ? `AI API 错误 ${res.status}: ${safeText}` : `AI API 错误 ${res.status}`);
   }
 
   const data = await res.json();

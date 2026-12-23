@@ -26,6 +26,9 @@ export async function doRefresh(): Promise<{ ok: boolean; error?: string }> {
     if (!fs.existsSync(absOutDir)) fs.mkdirSync(absOutDir, { recursive: true });
 
     const result = decryptAllDatabases(cfg.wechatDbSrcPath, absOutDir);
+    closeAll();
+    clearShardCache();
+    clearSelfCache();
     if (result.success === 0 && result.failed > 0) {
       return { ok: false, error: result.details.join("\n") };
     }
