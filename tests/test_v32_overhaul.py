@@ -20,6 +20,7 @@ Covers:
 
 from __future__ import annotations
 
+import errno
 import gzip
 import hashlib
 import http.client
@@ -551,12 +552,36 @@ class MobileServerV32Tests(unittest.TestCase):
         self.port = self.server.server_address[1]
         self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self._thread.start()
+        self._conn: http.client.HTTPConnection | None = None
 
     def tearDown(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
         self.server.shutdown()
         self.server.server_close()
         self._thread.join(timeout=2)
         self._tmp.cleanup()
+
+    def _connect_with_retry(self, *, timeout: float = 5.0) -> http.client.HTTPConnection:
+        last_exc: OSError | None = None
+        for attempt in range(4):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+            try:
+                conn.connect()
+                return conn
+            except OSError as exc:
+                conn.close()
+                last_exc = exc
+                is_addr_in_use = exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) == 10048
+                if not is_addr_in_use or attempt == 3:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+        assert last_exc is not None
+        raise last_exc
 
     def _req(
         self,
@@ -566,17 +591,32 @@ class MobileServerV32Tests(unittest.TestCase):
         body: bytes | None = None,
         headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, str], bytes]:
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        try:
-            hdrs = {"Authorization": f"Bearer {self.token}"}
-            if headers:
-                hdrs.update(headers)
-            conn.request(method, path, body=body, headers=hdrs)
-            resp = conn.getresponse()
-            raw = resp.read()
-            return resp.status, {k.lower(): v for k, v in resp.getheaders()}, raw
-        finally:
-            conn.close()
+        hdrs = {"Authorization": f"Bearer {self.token}"}
+        if headers:
+            hdrs.update(headers)
+        for attempt in range(2):
+            if self._conn is None:
+                self._conn = self._connect_with_retry(timeout=5.0)
+            try:
+                self._conn.request(method, path, body=body, headers=hdrs)
+                resp = self._conn.getresponse()
+                raw = resp.read()
+                resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+                if resp.will_close:
+                    self._conn.close()
+                    self._conn = None
+                return resp.status, resp_hdrs, raw
+            except (http.client.HTTPException, OSError):
+                if self._conn is not None:
+                    try:
+                        self._conn.close()
+                    except Exception:
+                        pass
+                    self._conn = None
+                if attempt == 1:
+                    raise
+                time.sleep(0.05)
+        raise RuntimeError("unreachable")
 
     def test_etag_304_gzip_patch_restore_bulk_toggle_and_sse(self) -> None:
         t1, _ = self.store.add_task(title="移动端测试待办一", detail="详细描述信息用于超过 gzip 最小压缩阈值" * 4, source_platform="wechat")
@@ -645,7 +685,7 @@ class MobileServerV32Tests(unittest.TestCase):
         self.assertEqual(st_iso, 404)
 
         # 7. SSE /api/events sends initial rev frame immediately on authenticated stream
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        conn = self._connect_with_retry(timeout=3.0)
         try:
             conn.request("GET", "/api/events", headers={"Authorization": f"Bearer {self.token}"})
             resp = conn.getresponse()
